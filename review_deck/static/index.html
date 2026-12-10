@@ -182,14 +182,16 @@ function render() {
 function attachSwipe(el, c) {
   const s = local[c.id];
   if (c.pending || s.demoPending || s.busy) return;
-  let x0 = null, y0 = 0, dx = 0, horizontal = null, dragged = false, pid = null;   // only the pointer that started counts
+  let x0 = null, y0 = 0, dx = 0, horizontal = null, dragged = null, pid = null;   // dragged = id of the pointer that swiped   // only the pointer that started counts
   el.addEventListener('pointerdown', (e) => {
     if (e.target.closest('textarea') || e.button > 0 || local[c.id].busy) return;
     if (x0 !== null && e.pointerType !== 'mouse') return;   // a second finger does not start or steer a swipe
-    pid = e.pointerId; x0 = e.clientX; y0 = e.clientY; dx = 0; horizontal = null; dragged = false;
+    pid = e.pointerId; x0 = e.clientX; y0 = e.clientY; dx = 0; horizontal = null; dragged = null;
   });
   el.addEventListener('dragstart', (e) => { if (!(e.target instanceof Element && e.target.closest('textarea'))) e.preventDefault(); });   // a text drag would cancel the swipe
-  el.addEventListener('click', (e) => { if (dragged) { e.stopPropagation(); e.preventDefault(); dragged = false; } }, true);
+  el.addEventListener('click', (e) => {          // a swipe that ends on a button is not a tap; another finger's tap still is
+    if (dragged !== null && (e.pointerId === undefined || e.pointerId === dragged)) { e.stopPropagation(); e.preventDefault(); dragged = null; }
+  }, true);
   el.addEventListener('pointermove', (e) => {
     if (x0 === null || e.pointerId !== pid) return;
     if (e.pointerType === 'mouse' && e.buttons === 0) return reset();   // released outside the card: forget the old press
@@ -199,12 +201,12 @@ function attachSwipe(el, c) {
       if (horizontal) el.setPointerCapture(e.pointerId);
     }
     if (!horizontal) return;
-    dragged = true;
+    dragged = e.pointerId;
     dx = mx;
     el.style.transform = `translateX(${dx}px) rotate(${dx / 25}deg)`;
     el.dataset.lean = dx > 40 ? 'right' : dx < -40 ? 'left' : '';
   });
-  const reset = (e) => { if (e && e.pointerId !== pid) return; x0 = null; pid = null; el.style.transform = ''; el.dataset.lean = ''; };
+  const reset = (e) => { if (e && e.pointerId !== pid) return; x0 = null; pid = null; dragged = null; el.style.transform = ''; el.dataset.lean = ''; };
   const end = (e) => {
     if (x0 === null || e.pointerId !== pid) return;
     pid = null;
@@ -317,6 +319,7 @@ function cardEl(c) {
   const sending = c.send && s.pick[0] === 'yes';
   const noneOk = c.kind === 'many' && !s.pick.length;   // "many": answering with nothing picked means none apply
   const go = $(`<button class="btn go ${sending ? 'send' : ''}" ${s.pick.length || noneOk ? '' : 'disabled'}>${sending ? T.sendBtn : noneOk ? T.none : T.answer}</button>`);
+  if (s.busy) el.querySelectorAll('button, textarea').forEach((x) => { x.disabled = true; });
   go.onclick = () => { const snap = begin(c, el, null); if (snap) send(c, snap); };
   el.appendChild(go);
   el.appendChild($(`<p class="swipehint">${c.kind === 'yesno' ? T.swipeYN : T.swipePick}</p>`));
@@ -327,7 +330,7 @@ function cardEl(c) {
 // One lock for both, held until the result is shown: never two answers for one action.
 function begin(c, el, forcePick) {
   const s = local[c.id];
-  if (s.busy) return null;
+  if (s.busy || done[c.id] || c.pending || s.demoPending) return null;
   const pick = forcePick ? forcePick : [...s.pick];
   if (c.kind === 'one' && !pick.length) return null;
   s.busy = true;
@@ -353,8 +356,9 @@ async function send(c, snap) {
     const r = await post(`/api/cards/${c.id}/answer`, { hash, pick, note });
     if (r.state === 'final') { done[c.id] = { pick, note }; showFlash(`${T.answered}: ${answerText(c, pick)}`); }
   } catch (e) { alert(e.message); s.pick = []; }
+  await load();          // keep the lock until the screen shows the result
   s.busy = false;
-  load();
+  render();
 }
 
 function answerText(c, pick) {
