@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import os
 import re
 import threading
 import time
@@ -155,12 +156,31 @@ def loop(cfg: config_mod.Config) -> None:
         time.sleep(TICK_SEC)
 
 
+_LOCK_FILE = None
+
+
+def single_instance(data_dir: Path) -> None:
+    """One server (one worker) per data folder: two would race on re-asks and finalizing."""
+    global _LOCK_FILE
+    _LOCK_FILE = open(data_dir / 'server.lock', 'a+')
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(_LOCK_FILE.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(_LOCK_FILE.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SystemExit(f'another review_deck server is already using {data_dir}') from None
+
+
 def main(argv=None) -> None:
     global CFG
     ap = argparse.ArgumentParser()
     ap.add_argument('--config')
     CFG = config_mod.load(ap.parse_args(argv).config)
     store.DATA.mkdir(parents=True, exist_ok=True)
+    single_instance(store.DATA)
     worker.log(f'start on {CFG.host}:{CFG.port}')
     threading.Thread(target=loop, args=(CFG,), daemon=True).start()
     ThreadingHTTPServer((CFG.host, CFG.port), Handler).serve_forever()

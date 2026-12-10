@@ -152,6 +152,8 @@ review_deck/static/index.html   the phone page (Japanese or English, by the phon
 data/                   database, logs, inbox, outbox (not in git)
 ```
 
+One server per data folder (a second one refuses to start).
+
 Tests: `python -m pytest tests`
 
 ## License

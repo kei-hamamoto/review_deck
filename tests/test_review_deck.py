@@ -535,3 +535,27 @@ def test_unsaved_first_seen_stops_the_tick(con, tmp_path, monkeypatch):
     with pytest.raises(sqlite3.OperationalError):
         worker.ingest(con, inbox)
     assert con.execute('SELECT COUNT(*) FROM cards').fetchone()[0] == 0
+
+
+def test_first_seen_kept_in_memory_when_disk_fails(tmp_path, monkeypatch):
+    inbox = tmp_path / 'inbox'
+    inbox.mkdir()
+    monkeypatch.setattr(worker, '_write_atomic', lambda *a: (_ for _ in ()).throw(OSError('disk')))
+    with pytest.raises(sqlite3.OperationalError):
+        worker._first_seen(inbox, 'm')
+    first = worker._SEEN_MEM['m']
+    time.sleep(0.01)
+    monkeypatch.undo()
+    assert worker._first_seen(inbox, 'm') == first
+    worker._forget_seen(inbox, 'm')
+
+
+def test_single_instance(tmp_path):
+    import subprocess
+    code = ('import sys,time; sys.path.insert(0, %r); from review_deck import server; from pathlib import Path; '
+            'server.single_instance(Path(%r)); print("ok", flush=True); time.sleep(5)') % (str(Path(__file__).resolve().parents[1]), str(tmp_path))
+    p1 = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, text=True)
+    assert p1.stdout.readline().strip() == 'ok'
+    p2 = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=20)
+    p1.kill()
+    assert p2.returncode != 0 and 'already using' in p2.stderr

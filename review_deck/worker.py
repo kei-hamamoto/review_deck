@@ -24,6 +24,7 @@ from typing import Any, Callable
 from . import store
 
 Hook = Callable[[dict], str]
+_SEEN_MEM: dict[str, float] = {}
 
 
 def log(msg: str) -> None:
@@ -62,7 +63,7 @@ def _first_seen(inbox: Path, rid: str) -> float:
     try:
         return float(seen.read_text(encoding='ascii'))
     except (OSError, ValueError):
-        at = time.time()
+        at = _SEEN_MEM.setdefault(rid, time.time())   # if saving failed before, retry with the same time
         try:
             seen.parent.mkdir(parents=True, exist_ok=True)
             _write_atomic(seen, repr(at))
@@ -72,6 +73,7 @@ def _first_seen(inbox: Path, rid: str) -> float:
 
 
 def _forget_seen(inbox: Path, rid: str) -> None:
+    _SEEN_MEM.pop(rid, None)
     try:
         (inbox.parent / 'seen' / f'{rid}.txt').unlink()
     except OSError:
