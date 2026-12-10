@@ -57,6 +57,9 @@ def load(path: str | Path | None = None) -> Config:
         raise ValueError('auth.tokens is empty: nobody could answer')
     if cfg.auth_mode == 'trusted_header' and cfg.host not in ('127.0.0.1', '::1', 'localhost'):
         raise ValueError('trusted_header mode must listen on 127.0.0.1 only (put the authenticating proxy in front)')
+    for name, cmd in [('deliver', cfg.deliver_hook)] * bool(cfg.deliver_hook) + list(cfg.action_hooks.items()):
+        if not (isinstance(cmd, list) and cmd and all(isinstance(x, str) and x for x in cmd)):
+            raise ValueError(f'hook {name!r} must be a non-empty list of strings, e.g. ["python", "my_hook.py"]')
     if cfg.send_grace_seconds < 30:
         raise ValueError('send_grace_seconds must be at least 30')
     apply(cfg)

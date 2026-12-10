@@ -133,7 +133,7 @@ so de-duplicate on `event`.
 "hooks": {"actions": {"merge_pr": ["python", "my_merge.py"]}}
 ```
 
-Hook commands run in the folder of the config file. A card with `"action": {"type": "merge_pr", "repo": "...", "number": 12, "sha": "..."}` runs `my_merge.py` once after Yes,
+Hook commands are lists of strings (no shell) and run in the folder of the config file. Timing uses the machine's clock; keep it synced. A card with `"action": {"type": "merge_pr", "repo": "...", "number": 12, "sha": "..."}` runs `my_merge.py` once after Yes,
 with `{"card": ..., "answer": ...}` on stdin. Its stdout is reported back as `action_result`.
 
 Actions are only for `yesno` cards. The command is fixed into the card when it is created, and a Yes can be undone for 60 seconds before it runs.

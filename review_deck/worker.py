@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import time
 import uuid
@@ -23,6 +24,7 @@ from typing import Any, Callable
 from . import store
 
 Hook = Callable[[dict], str]
+_first_seen: dict[str, float] = {}     # request id -> when the worker first saw it (kept across retries)
 
 
 def log(msg: str) -> None:
@@ -66,11 +68,13 @@ def ingest(con, inbox: Path | None = None) -> int:
         try:
             if f.is_symlink() or not f.is_file():
                 raise ValueError('not a regular file')
-            read_at = time.time()                       # a re-ask counts from when it was read, not when the lock was free
+            read_at = _first_seen.setdefault(rid, time.time())   # a re-ask counts from when it was first seen
             req = json.loads(f.read_text(encoding='utf-8'))
             if not isinstance(req, dict):
                 raise ValueError('request must be a JSON object')
             cid = store.create(con, req, now=read_at, req_id=rid)   # same request id -> same card, even after a crash
+        except sqlite3.OperationalError:
+            raise                                      # database busy: try again next tick, keep the first-seen time
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, OSError) as e:
             try:
                 _write_atomic(made_dir / f'{rid}.json', json.dumps({'error': str(e)[:300]}, ensure_ascii=False))
@@ -78,7 +82,9 @@ def ingest(con, inbox: Path | None = None) -> int:
             except OSError as e2:
                 log(f'cannot move bad request {rid}: {e2}')
             log(f'rejected request {rid}: {e}')
+            _first_seen.pop(rid, None)
             continue
+        _first_seen.pop(rid, None)
         try:                                           # the card exists: publish it; a failure here is retried next tick
             _write_atomic(made_dir / f'{rid}.json', json.dumps({'card': cid}))
             f.unlink()
@@ -157,8 +163,12 @@ def deliver(con, deliver_hook: Hook | None = None, actions: dict[str, Hook] | No
 
 
 def tick(con, deliver_hook: Hook | None = None, actions: dict[str, Hook] | None = None) -> None:
-    for step in (lambda: ingest(con), lambda: store.finalize_due(con), lambda: store.expire_due(con),
-                 lambda: deliver(con, deliver_hook, actions)):
+    try:
+        ingest(con)
+    except Exception as e:      # a re-ask may be waiting in the inbox: do not finalize any YES until it is read
+        log(f'inbox not read, nothing is finalized this tick: {type(e).__name__}: {e}')
+        return
+    for step in (lambda: store.finalize_due(con), lambda: store.expire_due(con), lambda: deliver(con, deliver_hook, actions)):
         try:
             step()
         except Exception as e:                                     # one failing step does not stop the others

@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import time
 
 import pytest
@@ -442,3 +443,19 @@ def test_action_grace_at_least_60(con, monkeypatch):
     assert store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')['left'] == 60
     s = mk(con, kind='yesno', options=[], send=True, question='mail')
     assert store.answer(con, s, store.get(con, s)['hash'], ['yes'], '', 'me')['left'] == 30
+
+
+def test_hook_must_be_list_of_strings(tmp_path, monkeypatch):
+    for k in ('DATA', 'SEND_GRACE', 'ACTION_HOOKS'):
+        monkeypatch.setattr(store, k, getattr(store, k))
+    (tmp_path / 'c.json').write_text(json.dumps({'auth': {'users': ['u']}, 'hooks': {'actions': {'a': 'py'}}}), encoding='utf-8')
+    with pytest.raises(ValueError):
+        config.load(tmp_path / 'c.json')
+
+
+def test_busy_inbox_blocks_finalize(con, monkeypatch):
+    cid = mk(con, kind='yesno', options=[], send=True)
+    store.answer(con, cid, store.get(con, cid)['hash'], ['yes'], '', 'me', now=1000.0)
+    monkeypatch.setattr(worker, 'ingest', lambda c: (_ for _ in ()).throw(sqlite3.OperationalError('locked')))
+    worker.tick(con, lambda p: None)
+    assert store.open_cards(con, now=1001.0)[0]['pending']
