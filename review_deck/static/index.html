@@ -210,6 +210,9 @@ function attachSwipe(el, c) {
   const reset = (e) => { if (e && e.pointerId !== pid) return; x0 = null; pid = null; dragged = null; el.style.transform = ''; el.dataset.lean = ''; };
   const end = (e) => {
     if (x0 === null || e.pointerId !== pid) return;
+    const ux = e.clientX - x0;                     // judge by where the finger was lifted, not the last move
+    if (Math.abs(ux) > 10) { dragged = e.pointerId; if (horizontal === null) horizontal = Math.abs(ux) > Math.abs(e.clientY - y0); }
+    if (horizontal) dx = ux;
     pid = null;
     x0 = null;
     const go = horizontal && Math.abs(dx) > Math.min(110, el.offsetWidth * 0.28);
