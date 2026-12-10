@@ -190,7 +190,8 @@ function attachSwipe(el, c) {
   });
   el.addEventListener('dragstart', (e) => { if (!(e.target instanceof Element && e.target.closest('textarea'))) e.preventDefault(); });   // a text drag would cancel the swipe
   el.addEventListener('click', (e) => {          // a swipe that ends on a button is not a tap; another finger's tap still is
-    if (dragged !== null && (e.pointerId === undefined || e.pointerId === dragged)) { e.stopPropagation(); e.preventDefault(); dragged = null; }
+    const mine = e.pointerId === undefined ? pid === null : e.pointerId === dragged;   // no id: only once the swiping finger is lifted
+    if (dragged !== null && mine) { e.stopPropagation(); e.preventDefault(); dragged = null; }
   }, true);
   el.addEventListener('pointermove', (e) => {
     if (x0 === null || e.pointerId !== pid) return;
