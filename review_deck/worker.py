@@ -35,11 +35,12 @@ def log(msg: str) -> None:
         pass                                   # logging must never break answering
 
 
-def command_hook(cmd: list[str], timeout: int = 600) -> Hook:
-    """Run `cmd` with the payload as JSON on stdin. Non-zero exit raises; stdout is the result."""
+def command_hook(cmd: list[str], timeout: int = 600, cwd: Path | None = None) -> Hook:
+    """Run `cmd` (in `cwd`, the config file's folder) with the payload as JSON on stdin.
+    Non-zero exit raises; stdout is the result."""
     def run(payload: dict) -> str:
         p = subprocess.run(cmd, input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True,
-                           encoding='utf-8', timeout=timeout)
+                           encoding='utf-8', timeout=timeout, cwd=cwd)
         if p.returncode != 0:
             raise RuntimeError(f'exit {p.returncode}: {(p.stderr or p.stdout).strip()[-300:]}')
         return p.stdout.strip()[:500]

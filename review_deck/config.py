@@ -30,6 +30,7 @@ class Config:
     deliver_hook: list[str] | None = None                   # command; gets the answer as JSON on stdin
     action_hooks: dict[str, list[str]] = field(default_factory=dict)  # action type -> command
     hook_timeout: int = 600
+    hook_dir: Path = field(default_factory=Path.cwd)       # hooks run here (the config file's folder)
 
 
 def load(path: str | Path | None = None) -> Config:
@@ -46,7 +47,7 @@ def load(path: str | Path | None = None) -> Config:
         user_header=auth.get('user_header', 'Tailscale-User-Login'), addr_header=auth.get('addr_header', 'X-Forwarded-For'),
         users=list(auth.get('users') or []), devices=dict(auth.get('devices') or {}), tokens=dict(auth.get('tokens') or {}),
         deliver_hook=hooks.get('deliver'), action_hooks=dict(hooks.get('actions') or {}),
-        hook_timeout=int(hooks.get('timeout', 600)),
+        hook_timeout=int(hooks.get('timeout', 600)), hook_dir=path.resolve().parent,
     )
     if cfg.auth_mode not in ('trusted_header', 'token'):
         raise ValueError('auth.mode must be "trusted_header" or "token"')
@@ -54,6 +55,10 @@ def load(path: str | Path | None = None) -> Config:
         raise ValueError('auth.users is empty: nobody could answer')
     if cfg.auth_mode == 'token' and not cfg.tokens:
         raise ValueError('auth.tokens is empty: nobody could answer')
+    if cfg.auth_mode == 'trusted_header' and cfg.host not in ('127.0.0.1', '::1', 'localhost'):
+        raise ValueError('trusted_header mode must listen on 127.0.0.1 only (put the authenticating proxy in front)')
+    if cfg.send_grace_seconds < 30:
+        raise ValueError('send_grace_seconds must be at least 30')
     apply(cfg)
     return cfg
 
@@ -61,4 +66,4 @@ def load(path: str | Path | None = None) -> Config:
 def apply(cfg: Config) -> None:
     store.DATA = cfg.data_dir
     store.SEND_GRACE = cfg.send_grace_seconds
-    store.ACTION_HOOKS = {k: store.command_digest(v) for k, v in cfg.action_hooks.items()}
+    store.ACTION_HOOKS = {k: store.command_digest([str(cfg.hook_dir), *v]) for k, v in cfg.action_hooks.items()}

@@ -48,7 +48,7 @@ Try the page without a server state: open `http://127.0.0.1:4331/?demo` (sample 
 tailscale serve --bg --https=8443 http://127.0.0.1:4331
 ```
 
-`tailscale serve` adds `Tailscale-User-Login` and `X-Forwarded-For` to each request. Put your login in `auth.users`,
+`tailscale serve` adds `Tailscale-User-Login` and `X-Forwarded-For` to each request. In this mode the server refuses to listen on anything but 127.0.0.1. Put your login in `auth.users`,
 and (optionally) your phone's tailnet address in `auth.devices`. Open `https://<machine>.<tailnet>.ts.net:8443/` on the phone.
 
 > **Trusted-header mode is only as safe as the proxy.** Keep the server on `127.0.0.1`, so the only way in is through the proxy.
@@ -133,7 +133,7 @@ so de-duplicate on `event`.
 "hooks": {"actions": {"merge_pr": ["python", "my_merge.py"]}}
 ```
 
-A card with `"action": {"type": "merge_pr", "repo": "...", "number": 12, "sha": "..."}` runs `my_merge.py` once after Yes,
+Hook commands run in the folder of the config file. A card with `"action": {"type": "merge_pr", "repo": "...", "number": 12, "sha": "..."}` runs `my_merge.py` once after Yes,
 with `{"card": ..., "answer": ...}` on stdin. Its stdout is reported back as `action_result`.
 
 Actions are only for `yesno` cards. The command is fixed into the card when it is created, and a Yes can be undone for 60 seconds before it runs.

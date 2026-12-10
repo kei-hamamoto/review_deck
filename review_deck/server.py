@@ -139,8 +139,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def loop(cfg: config_mod.Config) -> None:
-    hook = worker.command_hook(cfg.deliver_hook, cfg.hook_timeout) if cfg.deliver_hook else None
-    actions = {k: worker.command_hook(v, cfg.hook_timeout) for k, v in cfg.action_hooks.items()}
+    hook = worker.command_hook(cfg.deliver_hook, cfg.hook_timeout, cfg.hook_dir) if cfg.deliver_hook else None
+    actions = {k: worker.command_hook(v, cfg.hook_timeout, cfg.hook_dir) for k, v in cfg.action_hooks.items()}
     while True:
         con = store.connect()
         try:

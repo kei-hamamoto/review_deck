@@ -414,3 +414,23 @@ def test_action_card_always_has_undo_window(con):
     ran = []
     worker.deliver(con, lambda p: None, {'merge_pr': lambda p: ran.append(1) or 'x'})
     assert ran == []
+
+
+def test_config_guards(tmp_path, monkeypatch):
+    for k in ('DATA', 'SEND_GRACE', 'ACTION_HOOKS'):
+        monkeypatch.setattr(store, k, getattr(store, k))   # load() changes these; put them back after
+    def load(raw):
+        (tmp_path / 'c.json').write_text(json.dumps(raw), encoding='utf-8')
+        return config.load(tmp_path / 'c.json')
+    with pytest.raises(ValueError):
+        load({'host': '0.0.0.0', 'auth': {'users': ['me@example.com']}})
+    with pytest.raises(ValueError):
+        load({'send_grace_seconds': 0, 'auth': {'users': ['me@example.com']}})
+    cfg = load({'auth': {'users': ['me@example.com']}, 'hooks': {'actions': {'a': ['python', 'x.py']}}})
+    assert cfg.hook_dir == tmp_path.resolve()
+    d1 = store.ACTION_HOOKS['a']
+    (tmp_path / 'sub').mkdir()
+    (tmp_path / 'sub' / 'c.json').write_text(json.dumps({'auth': {'users': ['me@example.com']}, 'hooks': {'actions': {'a': ['python', 'x.py']}}}),
+                                             encoding='utf-8')
+    config.load(tmp_path / 'sub' / 'c.json')
+    assert store.ACTION_HOOKS['a'] != d1               # same command from another folder is a different command
