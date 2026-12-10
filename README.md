@@ -1,11 +1,13 @@
 # review_deck
 
-A small approval inbox for your phone. Your scripts and local LLM agents put **questions** on the deck; you answer them with a tap:
+A small approval inbox for your phone. Your scripts and local LLM agents put **questions** on the deck; you answer them one card at a time, with a swipe or a tap:
 
 - **Yes / No** – "Merge this fix into staging?"
 - **Pick one** – "Which region should we contact first?"
 - **Pick all that apply** – "Which topics may we write about?" (or "none of these")
 - **Undo window** – Yes on a card that sends something (mail, posts) or runs an action can be undone for 60 seconds.
+
+Swipe right for Yes (or to answer with what you picked), left for No (or to skip a choice card for now). The buttons work too, for a PC.
 
 Every card has an optional note field. The answer goes back to whoever asked.
 
@@ -164,12 +166,14 @@ Apache License 2.0
 
 ## 日本語
 
-スマホで答える「確認の受け箱」です。スクリプトやローカル LLM が**問い**をカードにして置き、人はタップで答えます。
+スマホで答える「確認の受け箱」です。スクリプトやローカル LLM が**問い**をカードにして置き、人は 1 枚ずつ、スワイプかタップで答えます。
 
 - **イエス／ノー**：「この直しを検証環境に入れてよい？」
 - **1 つ選ぶ**：「来週はどの地域から？」
 - **当てはまる物を全部選ぶ**：「書いてよいテーマは？」（「当てはまる物なし」でも答えられます）
 - **取り消し時間**：メールや投稿など外に出る物と、イエスで何かを動かすカードは、イエスの後 60 秒は取り消せます
+
+右へスワイプでイエス（選ぶカードは、選んだ物で決定）、左へスワイプでノー（選ぶカードは後回し）。PC 用にボタンもあります。
 
 どのカードにも「ひとこと」を書けます。答えは、聞いた人（スクリプトや bot）に返ります。
 
