@@ -253,7 +253,12 @@ function swipeLeft(el, c) {
   }
   if (s.busy) return bounce(el, '');
   fly(el, -1);                                   // choice cards: skip for now (goes to the back), no answer
-  setTimeout(() => { skipped = [...skipped.filter((x) => x !== c.id), c.id]; render(); }, 200);
+  setTimeout(() => {
+    skipped = [...skipped.filter((x) => x !== c.id), c.id];
+    if (queue()[0] === c) {                      // nothing else to show: put the same card back, keep what is being typed
+      el.style.transition = ''; el.style.transform = ''; el.style.opacity = ''; el.dataset.lean = '';
+    } else render();
+  }, 200);
 }
 
 function cardEl(c) {
