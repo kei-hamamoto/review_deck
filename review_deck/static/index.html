@@ -150,7 +150,10 @@ function dueText(t) {
 
 let skipped = [];      // cards put to the back with a left swipe (one / many): not an answer
 let flash = '', flashTimer = null;   // "answered: ..." shown for a moment after a card leaves
-function showFlash(t) { flash = t; clearTimeout(flashTimer); flashTimer = setTimeout(() => { flash = ''; render(); }, 3000); }
+function showFlash(t) {   // only the message goes away later: the card (and a note being typed) is not redrawn
+  flash = t; clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { flash = ''; const f = document.querySelector('.flash'); if (f) f.remove(); }, 3000);
+}
 
 function queue() {
   const open = cards.filter((c) => !done[c.id]);
@@ -181,7 +184,7 @@ function attachSwipe(el, c) {
   if (c.pending || s.demoPending || s.busy) return;
   let x0 = null, y0 = 0, dx = 0, horizontal = null, dragged = false;
   el.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('textarea') || e.button > 0) return;
+    if (e.target.closest('textarea') || e.button > 0 || local[c.id].busy) return;
     x0 = e.clientX; y0 = e.clientY; dx = 0; horizontal = null; dragged = false;
   });
   el.addEventListener('click', (e) => { if (dragged) { e.stopPropagation(); e.preventDefault(); dragged = false; } }, true);
@@ -198,6 +201,7 @@ function attachSwipe(el, c) {
     el.style.transform = `translateX(${dx}px) rotate(${dx / 25}deg)`;
     el.dataset.lean = dx > 40 ? 'right' : dx < -40 ? 'left' : '';
   });
+  const reset = () => { x0 = null; el.style.transform = ''; el.dataset.lean = ''; };
   const end = () => {
     if (x0 === null) return;
     x0 = null;
@@ -206,14 +210,14 @@ function attachSwipe(el, c) {
     if (dx > 0) swipeRight(el, c); else swipeLeft(el, c);
   };
   el.addEventListener('pointerup', end);
-  el.addEventListener('pointercancel', end);
+  el.addEventListener('pointercancel', reset);   // interrupted: never an answer
 }
 
 function bounce(el, text) {
   el.style.transform = '';
   el.dataset.lean = '';
   const h = el.querySelector('.hint');
-  if (h) { h.textContent = text; h.classList.add('shake'); setTimeout(() => h.classList.remove('shake'), 500); }
+  if (h && text) { h.textContent = text; h.classList.add('shake'); setTimeout(() => h.classList.remove('shake'), 500); }
 }
 
 function fly(el, dir) {
@@ -224,20 +228,23 @@ function fly(el, dir) {
 
 function swipeRight(el, c) {
   const s = local[c.id];
-  if (c.kind === 'yesno') s.pick = ['yes'];
-  else if (c.kind === 'one' && !s.pick.length) return bounce(el, T.one);
+  if (c.kind === 'one' && !s.pick.length) return bounce(el, T.one);
+  const snap = begin(c, el, c.kind === 'yesno' ? ['yes'] : null);   // what is answered is fixed now, not after the animation
+  if (!snap) return bounce(el, '');
   fly(el, 1);
-  setTimeout(() => submit(c, el), 200);
+  setTimeout(() => send(c, snap), 200);
 }
 
 function swipeLeft(el, c) {
   const s = local[c.id];
   if (c.kind === 'yesno') {
-    s.pick = ['no'];
+    const snap = begin(c, el, ['no']);
+    if (!snap) return bounce(el, '');
     fly(el, -1);
-    setTimeout(() => submit(c, el), 200);
+    setTimeout(() => send(c, snap), 200);
     return;
   }
+  if (s.busy) return bounce(el, '');
   fly(el, -1);                                   // choice cards: skip for now (goes to the back), no answer
   setTimeout(() => { skipped = [...skipped.filter((x) => x !== c.id), c.id]; render(); }, 200);
 }
@@ -305,19 +312,28 @@ function cardEl(c) {
   const sending = c.send && s.pick[0] === 'yes';
   const noneOk = c.kind === 'many' && !s.pick.length;   // "many": answering with nothing picked means none apply
   const go = $(`<button class="btn go ${sending ? 'send' : ''}" ${s.pick.length || noneOk ? '' : 'disabled'}>${sending ? T.sendBtn : noneOk ? T.none : T.answer}</button>`);
-  go.onclick = () => submit(c, el);
+  go.onclick = () => { const snap = begin(c, el, null); if (snap) send(c, snap); };
   el.appendChild(go);
   el.appendChild($(`<p class="swipehint">${c.kind === 'yesno' ? T.swipeYN : T.swipePick}</p>`));
   return el;
 }
 
-async function submit(c, el) {
+// Take the card's lock and copy the answer at the moment the user acts (button or swipe).
+// One lock for both, held until the result is shown: never two answers for one action.
+function begin(c, el, forcePick) {
   const s = local[c.id];
-  if (s.busy) return;
-  if (c.kind === 'one' && !s.pick.length) return;
+  if (s.busy) return null;
+  const pick = forcePick ? forcePick : [...s.pick];
+  if (c.kind === 'one' && !pick.length) return null;
   s.busy = true;
+  if (forcePick) s.pick = [...forcePick];
   el.querySelectorAll('button, textarea').forEach((x) => { x.disabled = true; });
-  const pick = [...s.pick], note = s.note;          // what is sent is what is shown as answered
+  return { hash: c.hash, pick, note: s.note };
+}
+
+async function send(c, snap) {
+  const s = local[c.id];
+  const { hash, pick, note } = snap;               // what is sent is what is shown as answered
   const sending = c.send && pick[0] === 'yes';
   try {
     if (DEMO) {
@@ -329,7 +345,7 @@ async function submit(c, el) {
       render();
       return;
     }
-    const r = await post(`/api/cards/${c.id}/answer`, { hash: c.hash, pick, note });
+    const r = await post(`/api/cards/${c.id}/answer`, { hash, pick, note });
     if (r.state === 'final') { done[c.id] = { pick, note }; showFlash(`${T.answered}: ${answerText(c, pick)}`); }
   } catch (e) { alert(e.message); s.pick = []; }
   s.busy = false;
