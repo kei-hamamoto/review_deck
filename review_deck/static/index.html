@@ -165,8 +165,9 @@ function cardEl(c) {
   }
   const pending = c.pending || s.demoPending;
   if (pending) {
-    if (pending.left <= 0) { el.appendChild($(`<div class="undo"><span>${T.sendingNow}</span></div>`)); return el; }
-    const u = $(`<div class="undo"><span>${T.sendingIn(pending.left)}</span><button>${T.cancel}</button></div>`);
+    if (!pending.deadline) pending.deadline = now() + pending.left;   // count down locally, whatever has focus
+    if (pending.deadline - now() <= 0) { el.appendChild($(`<div class="undo"><span>${T.sendingNow}</span></div>`)); return el; }
+    const u = $(`<div class="undo" data-deadline="${pending.deadline}"><span>${T.sendingIn(Math.ceil(pending.deadline - now()))}</span><button>${T.cancel}</button></div>`);
     u.querySelector('button').onclick = async () => {
       try {
         if (DEMO) { clearInterval(s.timer); s.demoPending = null; s.pick = []; }
@@ -212,12 +213,12 @@ function cardEl(c) {
   go.onclick = async () => {
     if (s.busy) return;
     s.busy = true;
-    go.disabled = true;
+    el.querySelectorAll('button, textarea').forEach((x) => { x.disabled = true; });
     const pick = [...s.pick], note = s.note;          // what is sent is what is shown as answered
     try {
       if (DEMO) {
         if (sending) {
-          s.demoPending = { left: 60 };
+          s.demoPending = { left: 60, deadline: now() + 60 };
           s.timer = setInterval(() => { s.demoPending.left -= 1; if (s.demoPending.left <= 0) { clearInterval(s.timer); s.demoPending = null; done[c.id] = { pick: s.pick, note: s.note }; } render(); }, 1000);
         } else done[c.id] = { pick: s.pick, note: s.note };
         render();
@@ -239,6 +240,14 @@ function answerText(c, pick) {
   return pick.map((n) => `${n}. ${c.options[n - 1]}`).join(' / ');
 }
 
+function tickUndo() {
+  for (const u of document.querySelectorAll('.undo[data-deadline]')) {
+    const left = Math.ceil(Number(u.dataset.deadline) - now());
+    if (left <= 0) { u.removeAttribute('data-deadline'); u.innerHTML = `<span>${T.sendingNow}</span>`; }
+    else u.querySelector('span').textContent = T.sendingIn(left);
+  }
+}
+setInterval(tickUndo, 1000);
 load();
 setInterval(() => { if (!DEMO && document.visibilityState === 'visible' && !document.activeElement.matches('textarea')) load(); }, 5000);
 </script>

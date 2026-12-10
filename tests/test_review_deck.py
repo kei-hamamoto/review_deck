@@ -362,3 +362,17 @@ def test_reask_after_cancel_window_keeps_the_yes(con):
     ran = []
     worker.deliver(con, lambda p: None, {'merge_pr': lambda p: ran.append(1) or 'ok'})
     assert ran == [1]
+
+
+def test_ingest_publish_failure_keeps_success(con, tmp_path, monkeypatch):
+    inbox = tmp_path / 'inbox'
+    inbox.mkdir()
+    (inbox / 'r.json').write_text(json.dumps({'kind': 'one', 'question': 'q', 'options': ['1', '2'], 'created_by': 'b'}), encoding='utf-8')
+    real = worker._write_atomic
+    monkeypatch.setattr(worker, '_write_atomic', lambda *a: (_ for _ in ()).throw(OSError('disk')))
+    assert worker.ingest(con, inbox) == 0
+    assert (inbox / 'r.json').exists() and not (tmp_path / 'made' / 'r.json').exists()
+    monkeypatch.setattr(worker, '_write_atomic', real)
+    assert worker.ingest(con, inbox) == 1
+    assert json.loads((tmp_path / 'made' / 'r.json').read_text())['card'] == 'K-0001'
+    assert con.execute('SELECT COUNT(*) FROM cards').fetchone()[0] == 1

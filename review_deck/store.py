@@ -175,6 +175,10 @@ def create(con: sqlite3.Connection, req: dict[str, Any], now: float | None = Non
     c = validate(req)
     h = card_hash(c)
     with _tx(con, now) as now:
+        if req_id:                                      # again under the write lock: two writers, one card
+            got = con.execute('SELECT card_id FROM requests WHERE req_id = ?', (req_id,)).fetchone()
+            if got:
+                return got['card_id']
         cid = _create(con, c, h, now)
         if req_id:
             con.execute('INSERT OR IGNORE INTO requests (req_id, card_id, at) VALUES (?,?,?)', (req_id, cid, now))

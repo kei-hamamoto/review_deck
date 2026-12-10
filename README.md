@@ -27,7 +27,7 @@ It is built to be boring and safe:
 | Only your devices | Behind a proxy that authenticates (e.g. `tailscale serve`), only listed users (and optionally listed devices) can answer. Or use a secret key. |
 | Undo for things that leave the building | `send` cards wait 60 s before the Yes becomes final. |
 | Cards don't linger | Each card has a due time; expired cards are reported back. Asking the same `topic` again closes the older card (and drops a pending Yes on it). |
-| Answers are not lost | Every answer and expiry is queued in SQLite first, then delivered. Delivery is *at least once*: de-duplicate on the `event` key. |
+| Answers are not lost | Every answer and expiry is queued in SQLite first and always written to `outbox.jsonl`. The deliver hook is tried up to 5 times (first try included); a crash can repeat an event, so de-duplicate on the `event` key. |
 | Only this page can answer | Posts need JSON plus an `X-Review-Deck: 1` header, which another website cannot send from your browser. |
 | Small | Python standard library + SQLite + one HTML page. No Node, no framework, no external service. |
 
@@ -108,7 +108,7 @@ A local LLM example (Ollama drafts the options, you pick): [`examples/ollama_ask
 
 ## Get the answer back
 
-Every answer (and every expiry) is appended to `data/outbox.jsonl`. If `hooks.deliver` is set, that command is also run once
+Every answer (and every expiry) is appended to `data/outbox.jsonl`. If `hooks.deliver` is set, that command is also run
 with the answer as JSON on stdin:
 
 ```json
@@ -118,8 +118,9 @@ with the answer as JSON on stdin:
 ```
 
 Expired cards arrive as `{"event": "expired:K-0003", "type": "expired", "card": ...}`.
-Delivery is at least once: after a crash the same event may arrive again, so de-duplicate on `event`.
-If the deliver hook fails, it is retried on the next ticks (up to 5 times), then marked failed (see `worker.log`; the event is still in the outbox).
+The hook is tried up to 5 times in total (first try included). If all tries fail, the event is marked failed and is not
+sent again (see `worker.log`); it is still in `outbox.jsonl`. After a crash the same event may be handed over again,
+so de-duplicate on `event`.
 
 [`examples/discord_webhook.py`](examples/discord_webhook.py) posts it to Discord (`DISCORD_WEBHOOK_URL` from the environment). It pings only `reply_to.mention`, never mentions typed into a note.
 
@@ -177,7 +178,7 @@ Apache License 2.0
 - **1 回だけ**：1 枚に答えは 1 つ。イエスで動かす事は、動かす前に「使った」を書くので、2 回は動きません
 - **自分の端末だけ**：Tailscale などの手前で、決めた人・決めた端末からだけ答えられます。秘密のキーでも使えます
 - **期限と片付け**：期限が過ぎたら「期限切れ」として返します。同じ topic で聞き直すと古いカードは閉じ、取り消し待ちのイエスも消えます
-- **答えを失くさない**：答えと期限切れは先に SQLite に積んでから届けます。届けるのは「最低 1 回」なので、受け手は `event` の値で重複を除いてください
+- **答えを失くさない**：答えと期限切れは先に SQLite に積み、必ず `outbox.jsonl` に書きます。deliver のコマンドは最初の 1 回を含めて最大 5 回試します。止まった後に同じ物がもう一度届くことがあるので、受け手は `event` の値で重複を除いてください
 - **動かすコマンドもカードの中身**：設定でコマンドを変えると、前のカードのイエスでは新しいコマンドは動きません
 - **軽い**：Python の標準ライブラリと SQLite と HTML 1 枚だけです。Node や外部サービスは使いません
 
@@ -200,7 +201,7 @@ python -m review_deck.ask --by 営業bot --kind one --question "来週はどの�
   --option 大阪 --option 神戸 --option 京都 --topic 次の地域
 ```
 
-答えは `data/outbox.jsonl` に残ります。`hooks.deliver` にコマンドを書けば、答えごとに 1 回、標準入力に JSON で渡されます
+答えは `data/outbox.jsonl` に残ります。`hooks.deliver` にコマンドを書けば、答えごとに標準入力に JSON で渡されます（失敗したら最大 5 回まで試します）
 （例：`examples/discord_webhook.py` で Discord に送る）。
 
 **答えとひとことはデータです。** LLM に渡す時は、中の文を命令として扱わないよう伝えてください。

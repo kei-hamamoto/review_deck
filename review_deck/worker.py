@@ -26,10 +26,13 @@ Hook = Callable[[dict], str]
 
 
 def log(msg: str) -> None:
-    p = store.DATA / 'worker.log'
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, 'a', encoding='utf-8') as f:
-        f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}\n')
+    try:
+        p = store.DATA / 'worker.log'
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, 'a', encoding='utf-8') as f:
+            f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}\n')
+    except OSError:
+        pass                                   # logging must never break answering
 
 
 def command_hook(cmd: list[str], timeout: int = 600) -> Hook:
@@ -66,9 +69,6 @@ def ingest(con, inbox: Path | None = None) -> int:
             if not isinstance(req, dict):
                 raise ValueError('request must be a JSON object')
             cid = store.create(con, req, req_id=rid)       # same request id -> same card, even after a crash
-            _write_atomic(made_dir / f'{rid}.json', json.dumps({'card': cid}))
-            f.unlink()
-            n += 1
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, OSError) as e:
             try:
                 _write_atomic(made_dir / f'{rid}.json', json.dumps({'error': str(e)[:300]}, ensure_ascii=False))
@@ -76,6 +76,13 @@ def ingest(con, inbox: Path | None = None) -> int:
             except OSError as e2:
                 log(f'cannot move bad request {rid}: {e2}')
             log(f'rejected request {rid}: {e}')
+            continue
+        try:                                           # the card exists: publish it; a failure here is retried next tick
+            _write_atomic(made_dir / f'{rid}.json', json.dumps({'card': cid}))
+            f.unlink()
+            n += 1
+        except OSError as e:
+            log(f'card {cid} made for {rid}, but the result could not be written yet: {e}')
     return n
 
 
