@@ -102,7 +102,7 @@ A local LLM example (Ollama drafts the options, you pick): [`examples/ollama_ask
 | `detail`, `lines` | optional context; `lines` is a list of `[label, text]` |
 | `created_by` | who is asking (shown on the card) |
 | `reply_to` | any JSON object; passed back to your deliver hook. Fixed when the card is created |
-| `topic` | without a topic every request is a new card. Asking again with the same `created_by` + `topic` closes the older open card (counted when the server takes the request, not when it was written). Re-sending an identical card is not a re-ask: you get the same card back |
+| `topic` | without a topic every request is a new card. Asking again with the same `created_by` + `topic` closes the older open card (counted from when the request file was written). Re-sending an identical card is not a re-ask: you get the same card back |
 | `due_hours` | default 24 |
 | `send` | `yesno` only: Yes can be undone for `send_grace_seconds`. Always on for cards with an `action` |
 | `action` | `{"type": "<name>", ...}`; runs `hooks.actions.<name>` once on Yes |
@@ -133,7 +133,7 @@ so de-duplicate on `event`.
 "hooks": {"actions": {"merge_pr": ["python", "my_merge.py"]}}
 ```
 
-Hook commands are lists of strings (no shell) and run in the folder of the config file. Timing uses the machine's clock; keep it synced. A card with `"action": {"type": "merge_pr", "repo": "...", "number": 12, "sha": "..."}` runs `my_merge.py` once after Yes,
+Hook commands are lists of strings (no shell), run in the folder of the config file, and the program is pinned to its full path when the server starts. Timing uses the machine's clock; keep it synced. A card with `"action": {"type": "merge_pr", "repo": "...", "number": 12, "sha": "..."}` runs `my_merge.py` once after Yes,
 with `{"card": ..., "answer": ...}` on stdin. Its stdout is reported back as `action_result`.
 
 Actions are only for `yesno` cards. The command is fixed into the card when it is created, and a Yes can be undone for 60 seconds before it runs.

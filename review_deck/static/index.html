@@ -67,13 +67,13 @@
 const JA = (navigator.language || '').startsWith('ja');
 const T = JA ? {
   title: '確認', demo: '見本です。押しても何も起きません。', left: (n) => `あと ${n} 件`, empty: '今は確認する物はありません 🎉',
-  from: (s) => `${s}から`, due: '期限', send: '60 秒取り消せる', min: (n) => `あと ${n} 分`, hour: (n) => `あと ${n} 時間`, day: (n) => `あと ${n} 日`,
+  from: (s) => `${s}から`, due: '期限', send: '確定前に取り消せる', min: (n) => `あと ${n} 分`, hour: (n) => `あと ${n} 時間`, day: (n) => `あと ${n} 日`,
   no: 'ノー', yes: 'イエス', yesSend: 'イエス（次に確定）', many: '当てはまる物を全部選んでください（無ければ選ばずに「当てはまる物なし」）', one: '1 つ選んでください',
   note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: '確定する', sendingIn: (n) => `あと ${n} 秒で確定します`, cancel: '取り消す', sendingNow: '確定します（もう取り消せません）',
   none: '当てはまる物なし', answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
 } : {
   title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
-  from: (s) => `from ${s}`, due: 'due', send: 'undo 60 s', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
+  from: (s) => `from ${s}`, due: 'due', send: 'can be undone', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
   no: 'No', yes: 'Yes', yesSend: 'Yes (then confirm)', many: 'Choose all that apply (or none)', one: 'Choose one',
   note: 'Note (optional)', answer: 'Answer', sendBtn: 'Confirm', sendingIn: (n) => `Final in ${n} s`, cancel: 'Undo', sendingNow: 'Final (can no longer be undone)',
   none: 'None of these', answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',

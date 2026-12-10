@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+import sys
 import sqlite3
 import time
 
@@ -427,11 +429,11 @@ def test_config_guards(tmp_path, monkeypatch):
         load({'host': '0.0.0.0', 'auth': {'users': ['me@example.com']}})
     with pytest.raises(ValueError):
         load({'send_grace_seconds': 0, 'auth': {'users': ['me@example.com']}})
-    cfg = load({'auth': {'users': ['me@example.com']}, 'hooks': {'actions': {'a': ['python', 'x.py']}}})
+    cfg = load({'auth': {'users': ['me@example.com']}, 'hooks': {'actions': {'a': [sys.executable, 'x.py']}}})
     assert cfg.hook_dir == tmp_path.resolve()
     d1 = store.ACTION_HOOKS['a']
     (tmp_path / 'sub').mkdir()
-    (tmp_path / 'sub' / 'c.json').write_text(json.dumps({'auth': {'users': ['me@example.com']}, 'hooks': {'actions': {'a': ['python', 'x.py']}}}),
+    (tmp_path / 'sub' / 'c.json').write_text(json.dumps({'auth': {'users': ['me@example.com']}, 'hooks': {'actions': {'a': [sys.executable, 'x.py']}}}),
                                              encoding='utf-8')
     config.load(tmp_path / 'sub' / 'c.json')
     assert store.ACTION_HOOKS['a'] != d1               # same command from another folder is a different command
@@ -459,3 +461,17 @@ def test_busy_inbox_blocks_finalize(con, monkeypatch):
     monkeypatch.setattr(worker, 'ingest', lambda c: (_ for _ in ()).throw(sqlite3.OperationalError('locked')))
     worker.tick(con, lambda p: None)
     assert store.open_cards(con, now=1001.0)[0]['pending']
+
+
+def test_hook_program_pinned_and_missing_refused(tmp_path, monkeypatch):
+    for k in ('DATA', 'SEND_GRACE', 'ACTION_HOOKS'):
+        monkeypatch.setattr(store, k, getattr(store, k))
+    (tmp_path / 'c.json').write_text(json.dumps({'auth': {'users': ['u']}, 'hooks': {'actions': {'a': ['no-such-program-xyz']}}}),
+                                     encoding='utf-8')
+    with pytest.raises(ValueError):
+        config.load(tmp_path / 'c.json')
+    (tmp_path / 'c.json').write_text(json.dumps({'auth': {'users': ['u']}, 'hooks': {'actions': {'a': [Path(sys.executable).name]}}}),
+                                     encoding='utf-8')
+    monkeypatch.setenv('PATH', str(Path(sys.executable).parent))
+    cfg = config.load(tmp_path / 'c.json')
+    assert Path(cfg.action_hooks['a'][0]).is_absolute()

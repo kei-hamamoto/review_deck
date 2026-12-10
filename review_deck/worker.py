@@ -68,7 +68,8 @@ def ingest(con, inbox: Path | None = None) -> int:
         try:
             if f.is_symlink() or not f.is_file():
                 raise ValueError('not a regular file')
-            read_at = _first_seen.setdefault(rid, time.time())   # a re-ask counts from when it was first seen
+            # a re-ask counts from when the request was written (survives restarts and a busy database)
+            read_at = _first_seen.setdefault(rid, min(time.time(), f.stat().st_mtime))
             req = json.loads(f.read_text(encoding='utf-8'))
             if not isinstance(req, dict):
                 raise ValueError('request must be a JSON object')

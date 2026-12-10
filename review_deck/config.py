@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -60,10 +61,24 @@ def load(path: str | Path | None = None) -> Config:
     for name, cmd in [('deliver', cfg.deliver_hook)] * bool(cfg.deliver_hook) + list(cfg.action_hooks.items()):
         if not (isinstance(cmd, list) and cmd and all(isinstance(x, str) and x for x in cmd)):
             raise ValueError(f'hook {name!r} must be a non-empty list of strings, e.g. ["python", "my_hook.py"]')
+    cfg.deliver_hook = _resolve(cfg.deliver_hook, cfg.hook_dir) if cfg.deliver_hook else None
+    cfg.action_hooks = {k: _resolve(v, cfg.hook_dir) for k, v in cfg.action_hooks.items()}
     if cfg.send_grace_seconds < 30:
         raise ValueError('send_grace_seconds must be at least 30')
     apply(cfg)
     return cfg
+
+
+def _resolve(cmd: list[str], cwd: Path) -> list[str]:
+    """Pin the program to an absolute path now, so a different PATH later cannot swap it."""
+    exe = cmd[0]
+    if not Path(exe).is_absolute():
+        local = (cwd / exe)
+        found = str(local.resolve()) if ('/' in exe or '\\' in exe) and local.exists() else shutil.which(exe)
+        if not found:
+            raise ValueError(f'hook program not found: {exe}')
+        exe = str(Path(found).resolve())
+    return [exe, *cmd[1:]]
 
 
 def apply(cfg: Config) -> None:
