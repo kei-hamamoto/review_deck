@@ -218,7 +218,7 @@ function attachSwipe(el, c) {
   };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', reset);
-  el.addEventListener('lostpointercapture', reset);   // interrupted: never an answer
+  el.addEventListener('lostpointercapture', (e) => { if (e.target === el) reset(e); });   // a button handing capture to the card is not an interruption   // interrupted: never an answer
 }
 
 function bounce(el, text) {
