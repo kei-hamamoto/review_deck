@@ -5,7 +5,7 @@ A small approval inbox for your phone. Your scripts and local LLM agents put **q
 - **Yes / No** – "Merge this fix into staging?"
 - **Pick one** – "Which region should we contact first?"
 - **Pick all that apply** – "Which topics may we write about?" (or "none of these")
-- **Send cards** – Yes on a card that sends something (mail, posts) can be undone for 60 seconds.
+- **Undo window** – Yes on a card that sends something (mail, posts) or runs an action can be undone for 60 seconds.
 
 Every card has an optional note field. The answer goes back to whoever asked.
 
@@ -102,9 +102,9 @@ A local LLM example (Ollama drafts the options, you pick): [`examples/ollama_ask
 | `detail`, `lines` | optional context; `lines` is a list of `[label, text]` |
 | `created_by` | who is asking (shown on the card) |
 | `reply_to` | any JSON object; passed back to your deliver hook. Fixed when the card is created |
-| `topic` | asking again with the same `created_by` + `topic` closes the older open card. Re-sending an identical card is not a re-ask: you get the same card back |
+| `topic` | asking again with the same `created_by` + `topic` closes the older open card (counted when the server takes the request, not when it was written). Re-sending an identical card is not a re-ask: you get the same card back |
 | `due_hours` | default 24 |
-| `send` | `yesno` only: Yes can be undone for `send_grace_seconds` |
+| `send` | `yesno` only: Yes can be undone for `send_grace_seconds`. Always on for cards with an `action` |
 | `action` | `{"type": "<name>", ...}`; runs `hooks.actions.<name>` once on Yes |
 
 ## Get the answer back
@@ -136,7 +136,8 @@ so de-duplicate on `event`.
 A card with `"action": {"type": "merge_pr", "repo": "...", "number": 12, "sha": "..."}` runs `my_merge.py` once after Yes,
 with `{"card": ..., "answer": ...}` on stdin. Its stdout is reported back as `action_result`.
 
-Actions are only for `yesno` cards. The command is fixed into the card when it is created.
+Actions are only for `yesno` cards. The command is fixed into the card when it is created, and a Yes can be undone for 60 seconds before it runs.
+Where answers are *delivered* (`hooks.deliver`, e.g. a webhook URL) is your server's setting, not part of the card.
 Your action should re-check the world before acting: for example, refetch the pull request and merge only if its head is
 still the `sha` on the card (GitHub's merge API accepts a `sha` for exactly this).
 
@@ -166,7 +167,7 @@ Apache License 2.0
 - **イエス／ノー**：「この直しを検証環境に入れてよい？」
 - **1 つ選ぶ**：「来週はどの地域から？」
 - **当てはまる物を全部選ぶ**：「書いてよいテーマは？」（「当てはまる物なし」でも答えられます）
-- **送る物**：メールや投稿など外に出る物は、イエスの後 60 秒は取り消せます
+- **取り消し時間**：メールや投稿など外に出る物と、イエスで何かを動かすカードは、イエスの後 60 秒は取り消せます
 
 どのカードにも「ひとこと」を書けます。答えは、聞いた人（スクリプトや bot）に返ります。
 

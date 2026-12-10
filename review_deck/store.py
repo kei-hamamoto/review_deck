@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import sqlite3
 import time
@@ -134,6 +133,7 @@ def validate(c: dict[str, Any]) -> dict[str, Any]:
             raise ValueError('action is only for yesno cards')
         # the command that will run is part of the card: if the config changes, the old YES does not run the new command
         action = {**action, 'hook': ACTION_HOOKS[action['type']]}
+        send = True                                     # a YES that runs something always gets the undo window
     out = {'kind': kind, 'question': q, 'detail': str(c.get('detail') or '').strip()[:600], 'lines': lines, 'options': options,
            'send': send, 'created_by': by, 'reply_to': reply_to,
            'action': action, 'topic': str(c.get('topic') or '').strip()[:120], 'due_hours': due_h}
@@ -240,7 +240,7 @@ def open_cards(con, now: float | None = None) -> list[dict[str, Any]]:
         if a is None and c['due_at'] > now:
             out.append(c)
         elif a is not None and a['state'] == 'pending':
-            c['pending'] = {'answer_id': a['id'], 'left': max(0, math.ceil(a['final_at'] - now)), 'pick': json.loads(a['pick_json'])}
+            c['pending'] = {'answer_id': a['id'], 'left': max(0.0, a['final_at'] - now), 'pick': json.loads(a['pick_json'])}
             out.append(c)
     return out
 
@@ -290,7 +290,7 @@ def answer(con, cid: str, seen_hash: str, pick: Any, note: str, by: str, now: fl
                           (cid, c['hash'], json.dumps(p), str(note or '')[:500], by, now, state, final_at))
         if not sending:
             con.execute("UPDATE cards SET status = 'answered', closed_at = ? WHERE id = ?", (now, cid))
-        return {'answer_id': cur.lastrowid, 'state': state, 'left': SEND_GRACE if sending else 0}
+        return {'answer_id': cur.lastrowid, 'state': state, 'left': float(SEND_GRACE) if sending else 0.0}
 
 
 def cancel(con, cid: str, answer_id: int, by: str, now: float | None = None) -> None:

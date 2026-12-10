@@ -67,15 +67,15 @@
 const JA = (navigator.language || '').startsWith('ja');
 const T = JA ? {
   title: '確認', demo: '見本です。押しても何も起きません。', left: (n) => `あと ${n} 件`, empty: '今は確認する物はありません 🎉',
-  from: (s) => `${s}から`, due: '期限', send: '送る物', min: (n) => `あと ${n} 分`, hour: (n) => `あと ${n} 時間`, day: (n) => `あと ${n} 日`,
-  no: 'ノー', yes: 'イエス', yesSend: 'イエス（次に送る）', many: '当てはまる物を全部選んでください（無ければ選ばずに「当てはまる物なし」）', one: '1 つ選んでください',
-  note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: '送る', sendingIn: (n) => `あと ${n} 秒で送ります`, cancel: '取り消す', sendingNow: '送ります（もう取り消せません）',
+  from: (s) => `${s}から`, due: '期限', send: '60 秒取り消せる', min: (n) => `あと ${n} 分`, hour: (n) => `あと ${n} 時間`, day: (n) => `あと ${n} 日`,
+  no: 'ノー', yes: 'イエス', yesSend: 'イエス（次に確定）', many: '当てはまる物を全部選んでください（無ければ選ばずに「当てはまる物なし」）', one: '1 つ選んでください',
+  note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: '確定する', sendingIn: (n) => `あと ${n} 秒で確定します`, cancel: '取り消す', sendingNow: '確定します（もう取り消せません）',
   none: '当てはまる物なし', answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
 } : {
   title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
-  from: (s) => `from ${s}`, due: 'due', send: 'sends', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
-  no: 'No', yes: 'Yes', yesSend: 'Yes (then send)', many: 'Choose all that apply (or none)', one: 'Choose one',
-  note: 'Note (optional)', answer: 'Answer', sendBtn: 'Send', sendingIn: (n) => `Sending in ${n} s`, cancel: 'Undo', sendingNow: 'Sending (can no longer be undone)',
+  from: (s) => `from ${s}`, due: 'due', send: 'undo 60 s', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
+  no: 'No', yes: 'Yes', yesSend: 'Yes (then confirm)', many: 'Choose all that apply (or none)', one: 'Choose one',
+  note: 'Note (optional)', answer: 'Answer', sendBtn: 'Confirm', sendingIn: (n) => `Final in ${n} s`, cancel: 'Undo', sendingNow: 'Final (can no longer be undone)',
   none: 'None of these', answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
 };
 document.getElementById('h1').textContent = T.title;
@@ -165,7 +165,7 @@ function cardEl(c) {
   }
   const pending = c.pending || s.demoPending;
   if (pending) {
-    if (!pending.deadline) pending.deadline = now() + pending.left;   // count down locally, whatever has focus
+    if (!pending.deadline) pending.deadline = now() + pending.left - 1;   // count down locally; 1 s margin for the network
     if (pending.deadline - now() <= 0) { el.appendChild($(`<div class="undo"><span>${T.sendingNow}</span></div>`)); return el; }
     const u = $(`<div class="undo" data-deadline="${pending.deadline}"><span>${T.sendingIn(Math.ceil(pending.deadline - now()))}</span><button>${T.cancel}</button></div>`);
     u.querySelector('button').onclick = async () => {

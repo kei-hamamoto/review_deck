@@ -137,6 +137,7 @@ def test_action_runs_once_only_on_yes(con):
     y = mk(con, kind='yesno', options=[], action=ACT)
     n = mk(con, kind='yesno', options=[], action=ACT, question='other')
     store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+    store.finalize_due(con, now=time.time() + store.SEND_GRACE + 1)   # actions always get the undo window
     store.answer(con, n, store.get(con, n)['hash'], ['no'], '', 'me')
     ran, sent = [], []
     for _ in range(3):
@@ -148,6 +149,7 @@ def test_action_runs_once_only_on_yes(con):
 def test_action_claimed_but_crashed_not_rerun(con):
     y = mk(con, kind='yesno', options=[], action=ACT)
     store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+    store.finalize_due(con, now=time.time() + store.SEND_GRACE + 1)   # actions always get the undo window
     aid = con.execute('SELECT id FROM answers').fetchone()[0]
     assert store.claim_action(con, aid, y)             # an earlier run claimed it and then crashed
     ran, sent = [], []
@@ -158,6 +160,7 @@ def test_action_claimed_but_crashed_not_rerun(con):
 def test_action_error_is_reported_not_retried(con):
     y = mk(con, kind='yesno', options=[], action=ACT)
     store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+    store.finalize_due(con, now=time.time() + store.SEND_GRACE + 1)   # actions always get the undo window
     calls, sent = [], []
 
     def bad(p):
@@ -275,6 +278,7 @@ def test_reask_identical_extends_due_and_expired_is_reported(con):
 def test_changed_action_command_does_not_run(con, monkeypatch):
     y = mk(con, kind='yesno', options=[], action=ACT)
     store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+    store.finalize_due(con, now=time.time() + store.SEND_GRACE + 1)   # actions always get the undo window
     monkeypatch.setattr(store, 'ACTION_HOOKS', {'merge_pr': 'd2'})      # config changed after the card was made
     ran, sent = [], []
     worker.deliver(con, sent.append, {'merge_pr': lambda p: ran.append(1) or 'x'})
@@ -383,6 +387,7 @@ def test_answer_refused_when_action_command_changed(con, monkeypatch):
     monkeypatch.setattr(store, 'ACTION_HOOKS', {'merge_pr': 'd2'})
     with pytest.raises(store.Refused):
         store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+    store.finalize_due(con, now=time.time() + store.SEND_GRACE + 1)   # actions always get the undo window
 
 
 def test_lone_surrogate_refused(con):
@@ -398,3 +403,14 @@ def test_identical_resubmit_keeps_pending_yes(con):
     store.answer(con, a, store.get(con, a)['hash'], ['yes'], '', 'me')
     assert mk(con, kind='yesno', options=[], send=True, topic='m') == a
     assert store.open_cards(con)[0]['pending']
+
+
+def test_action_card_always_has_undo_window(con):
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    assert store.get(con, y)['send'] is True
+    r = store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+    assert r['state'] == 'pending'
+    store.cancel(con, y, r['answer_id'], 'me')
+    ran = []
+    worker.deliver(con, lambda p: None, {'merge_pr': lambda p: ran.append(1) or 'x'})
+    assert ran == []
