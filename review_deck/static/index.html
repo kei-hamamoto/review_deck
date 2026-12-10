@@ -197,7 +197,7 @@ function attachSwipe(el, c) {
     if (e.pointerType === 'mouse' && e.buttons === 0) return reset();   // released outside the card: forget the old press
     const mx = e.clientX - x0, my = e.clientY - y0;
     if (Math.abs(mx) > 10) dragged = e.pointerId;   // moved sideways: whatever the direction lock, the release is not a tap
-    if (horizontal === null && Math.abs(mx) + Math.abs(my) > 10) {
+    if (horizontal === null && Math.max(Math.abs(mx), Math.abs(my)) > 10) {   // a slip within 10px is still a tap
       horizontal = Math.abs(mx) > Math.abs(my);
       if (horizontal) el.setPointerCapture(e.pointerId);
     }
