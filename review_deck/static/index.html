@@ -56,6 +56,15 @@
   .done { text-align: center; color: var(--sub); padding: 18px 0 6px; font-size: 15px; }
   .done b { color: var(--ink); }
   .empty { text-align: center; color: var(--sub); padding: 60px 0; }
+  .card.top { min-height: 62vh; position: relative; z-index: 2; touch-action: pan-y; user-select: none; }
+  .card.top textarea { user-select: text; }
+  .card.top[data-lean="right"] { box-shadow: 0 0 0 3px var(--yes); }
+  .card.top[data-lean="left"] { box-shadow: 0 0 0 3px var(--no); }
+  .behind { height: 14px; margin: -22px 18px 0; border-radius: 0 0 16px 16px; background: #ecebe7; border: 1px solid var(--line); border-top: 0; }
+  .swipehint { font-size: 12px; color: var(--sub); text-align: center; margin: 12px 0 0; }
+  .flash { text-align: center; color: var(--yes); font-size: 14px; margin: 4px 0 0; }
+  .shake { animation: shake .4s; color: var(--no); font-weight: 700; }
+  @keyframes shake { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
   .demo { background: var(--warn-bg); color: var(--warn); font-size: 13px; border-radius: 10px; padding: 8px 12px; margin: 6px 0 0; }
 </style>
 </head>
@@ -71,12 +80,14 @@ const T = JA ? {
   no: 'ノー', yes: 'イエス', yesSend: 'イエス（次に確定）', many: '当てはまる物を全部選んでください（無ければ選ばずに「当てはまる物なし」）', one: '1 つ選んでください',
   note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: '確定する', sendingIn: (n) => `あと ${n} 秒で確定します`, cancel: '取り消す', sendingNow: '確定します（もう取り消せません）',
   none: '当てはまる物なし', answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
+  swipeYN: '右へスワイプ＝イエス　左へスワイプ＝ノー', swipePick: '選んでから右へスワイプで決定　左へスワイプで後回し',
 } : {
   title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
   from: (s) => `from ${s}`, due: 'due', send: 'can be undone', runs: 'Yes runs:', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
   no: 'No', yes: 'Yes', yesSend: 'Yes (then confirm)', many: 'Choose all that apply (or none)', one: 'Choose one',
   note: 'Note (optional)', answer: 'Answer', sendBtn: 'Confirm', sendingIn: (n) => `Final in ${n} s`, cancel: 'Undo', sendingNow: 'Final (can no longer be undone)',
   none: 'None of these', answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
+  swipeYN: 'Swipe right = Yes, left = No', swipePick: 'Choose, then swipe right to answer. Swipe left to skip for now',
 };
 document.getElementById('h1').textContent = T.title;
 document.documentElement.lang = JA ? 'ja' : 'en';
@@ -137,15 +148,98 @@ function dueText(t) {
   return T.day(Math.round(h / 24));
 }
 
+let skipped = [];      // cards put to the back with a left swipe (one / many): not an answer
+let flash = '', flashTimer = null;   // "answered: ..." shown for a moment after a card leaves
+function showFlash(t) { flash = t; clearTimeout(flashTimer); flashTimer = setTimeout(() => { flash = ''; render(); }, 3000); }
+
+function queue() {
+  const open = cards.filter((c) => !done[c.id]);
+  const rank = (c) => (c.pending || (local[c.id] || {}).demoPending ? -1 : skipped.indexOf(c.id));
+  return open.map((c, i) => [rank(c), i, c]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+}
+
 function render() {
   const list = document.getElementById('list');
   list.innerHTML = '';
   if (DEMO) list.appendChild($(`<p class="demo">${T.demo}</p>`));
   if (msg) list.appendChild($(`<p class="demo">${esc(msg)}</p>`));
-  const open = cards.filter((c) => !done[c.id]);
+  if (flash) list.appendChild($(`<p class="flash">${esc(flash)}</p>`));
+  const open = queue();
   document.getElementById('count').textContent = open.length ? T.left(open.length) : '';
-  for (const c of cards) list.appendChild(cardEl(c));
-  if (!open.length && !msg) list.appendChild($(`<p class="empty">${T.empty}</p>`));
+  if (open.length) {
+    const el = cardEl(open[0]);           // one card at a time, big; the next one peeks behind it
+    el.classList.add('top');
+    list.appendChild(el);
+    if (open.length > 1) list.appendChild($('<div class="behind"></div>'));
+    attachSwipe(el, open[0]);
+  } else if (!msg) list.appendChild($(`<p class="empty">${T.empty}</p>`));
+}
+
+// Swipe: right = yes / decide, left = no (yes/no cards) or skip (choice cards). Buttons still work (PC).
+function attachSwipe(el, c) {
+  const s = local[c.id];
+  if (c.pending || s.demoPending || s.busy) return;
+  let x0 = null, y0 = 0, dx = 0, horizontal = null, dragged = false;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('textarea') || e.button > 0) return;
+    x0 = e.clientX; y0 = e.clientY; dx = 0; horizontal = null; dragged = false;
+  });
+  el.addEventListener('click', (e) => { if (dragged) { e.stopPropagation(); e.preventDefault(); dragged = false; } }, true);
+  el.addEventListener('pointermove', (e) => {
+    if (x0 === null) return;
+    const mx = e.clientX - x0, my = e.clientY - y0;
+    if (horizontal === null && Math.abs(mx) + Math.abs(my) > 10) {
+      horizontal = Math.abs(mx) > Math.abs(my);
+      if (horizontal) el.setPointerCapture(e.pointerId);
+    }
+    if (!horizontal) return;
+    dragged = true;
+    dx = mx;
+    el.style.transform = `translateX(${dx}px) rotate(${dx / 25}deg)`;
+    el.dataset.lean = dx > 40 ? 'right' : dx < -40 ? 'left' : '';
+  });
+  const end = () => {
+    if (x0 === null) return;
+    x0 = null;
+    const go = horizontal && Math.abs(dx) > Math.min(110, el.offsetWidth * 0.28);
+    if (!go) { el.style.transform = ''; el.dataset.lean = ''; return; }
+    if (dx > 0) swipeRight(el, c); else swipeLeft(el, c);
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+}
+
+function bounce(el, text) {
+  el.style.transform = '';
+  el.dataset.lean = '';
+  const h = el.querySelector('.hint');
+  if (h) { h.textContent = text; h.classList.add('shake'); setTimeout(() => h.classList.remove('shake'), 500); }
+}
+
+function fly(el, dir) {
+  el.style.transition = 'transform .25s ease-out, opacity .25s';
+  el.style.transform = `translateX(${dir * 120}%) rotate(${dir * 12}deg)`;
+  el.style.opacity = '0';
+}
+
+function swipeRight(el, c) {
+  const s = local[c.id];
+  if (c.kind === 'yesno') s.pick = ['yes'];
+  else if (c.kind === 'one' && !s.pick.length) return bounce(el, T.one);
+  fly(el, 1);
+  setTimeout(() => submit(c, el), 200);
+}
+
+function swipeLeft(el, c) {
+  const s = local[c.id];
+  if (c.kind === 'yesno') {
+    s.pick = ['no'];
+    fly(el, -1);
+    setTimeout(() => submit(c, el), 200);
+    return;
+  }
+  fly(el, -1);                                   // choice cards: skip for now (goes to the back), no answer
+  setTimeout(() => { skipped = [...skipped.filter((x) => x !== c.id), c.id]; render(); }, 200);
 }
 
 function cardEl(c) {
@@ -211,28 +305,35 @@ function cardEl(c) {
   const sending = c.send && s.pick[0] === 'yes';
   const noneOk = c.kind === 'many' && !s.pick.length;   // "many": answering with nothing picked means none apply
   const go = $(`<button class="btn go ${sending ? 'send' : ''}" ${s.pick.length || noneOk ? '' : 'disabled'}>${sending ? T.sendBtn : noneOk ? T.none : T.answer}</button>`);
-  go.onclick = async () => {
-    if (s.busy) return;
-    s.busy = true;
-    el.querySelectorAll('button, textarea').forEach((x) => { x.disabled = true; });
-    const pick = [...s.pick], note = s.note;          // what is sent is what is shown as answered
-    try {
-      if (DEMO) {
-        if (sending) {
-          s.demoPending = { left: 60, deadline: now() + 60 };
-          s.timer = setInterval(() => { s.demoPending.left -= 1; if (s.demoPending.left <= 0) { clearInterval(s.timer); s.demoPending = null; done[c.id] = { pick: s.pick, note: s.note }; } render(); }, 1000);
-        } else done[c.id] = { pick: s.pick, note: s.note };
-        render();
-        return;
-      }
-      const r = await post(`/api/cards/${c.id}/answer`, { hash: c.hash, pick, note });
-      if (r.state === 'final') done[c.id] = { pick, note };
-    } catch (e) { alert(e.message); }
-    s.busy = false;
-    load();
-  };
+  go.onclick = () => submit(c, el);
   el.appendChild(go);
+  el.appendChild($(`<p class="swipehint">${c.kind === 'yesno' ? T.swipeYN : T.swipePick}</p>`));
   return el;
+}
+
+async function submit(c, el) {
+  const s = local[c.id];
+  if (s.busy) return;
+  if (c.kind === 'one' && !s.pick.length) return;
+  s.busy = true;
+  el.querySelectorAll('button, textarea').forEach((x) => { x.disabled = true; });
+  const pick = [...s.pick], note = s.note;          // what is sent is what is shown as answered
+  const sending = c.send && pick[0] === 'yes';
+  try {
+    if (DEMO) {
+      if (sending) {
+        s.demoPending = { left: 60, deadline: now() + 60 };
+        s.timer = setInterval(() => { if (s.demoPending && s.demoPending.deadline <= now()) { clearInterval(s.timer); s.demoPending = null; done[c.id] = { pick, note }; render(); } }, 1000);
+      } else { done[c.id] = { pick, note }; showFlash(`${T.answered}: ${answerText(c, pick)}`); }
+      s.busy = false;
+      render();
+      return;
+    }
+    const r = await post(`/api/cards/${c.id}/answer`, { hash: c.hash, pick, note });
+    if (r.state === 'final') { done[c.id] = { pick, note }; showFlash(`${T.answered}: ${answerText(c, pick)}`); }
+  } catch (e) { alert(e.message); s.pick = []; }
+  s.busy = false;
+  load();
 }
 
 function answerText(c, pick) {
