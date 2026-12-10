@@ -53,7 +53,8 @@ and (optionally) your phone's tailnet address in `auth.devices`. Open `https://<
 
 > **Trusted-header mode is only as safe as the proxy.** Keep the server on `127.0.0.1`, so the only way in is through the proxy.
 > Anyone who can run programs on the same machine can talk to 127.0.0.1 directly and set those headers.
-> If that matters to you, use token mode or run it on a machine only you use.
+> If that matters to you, use token mode or run it on a machine only you use. **Do not use trusted-header mode on a
+> shared machine, and do not expose port 4331 to the network.**
 
 ### No Tailscale? Token mode
 
@@ -101,7 +102,7 @@ A local LLM example (Ollama drafts the options, you pick): [`examples/ollama_ask
 | `detail`, `lines` | optional context; `lines` is a list of `[label, text]` |
 | `created_by` | who is asking (shown on the card) |
 | `reply_to` | any JSON object; passed back to your deliver hook. Fixed when the card is created |
-| `topic` | asking again with the same `created_by` + `topic` closes the older open card |
+| `topic` | asking again with the same `created_by` + `topic` closes the older open card. Re-sending an identical card is not a re-ask: you get the same card back |
 | `due_hours` | default 24 |
 | `send` | `yesno` only: Yes can be undone for `send_grace_seconds` |
 | `action` | `{"type": "<name>", ...}`; runs `hooks.actions.<name>` once on Yes |

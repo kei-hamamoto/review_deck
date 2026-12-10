@@ -376,3 +376,25 @@ def test_ingest_publish_failure_keeps_success(con, tmp_path, monkeypatch):
     assert worker.ingest(con, inbox) == 1
     assert json.loads((tmp_path / 'made' / 'r.json').read_text())['card'] == 'K-0001'
     assert con.execute('SELECT COUNT(*) FROM cards').fetchone()[0] == 1
+
+
+def test_answer_refused_when_action_command_changed(con, monkeypatch):
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    monkeypatch.setattr(store, 'ACTION_HOOKS', {'merge_pr': 'd2'})
+    with pytest.raises(store.Refused):
+        store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+
+
+def test_lone_surrogate_refused(con):
+    cid = mk(con)
+    with pytest.raises(store.Refused):
+        store.answer(con, cid, store.get(con, cid)['hash'], [1], 'bad \ud800', 'me')
+    with pytest.raises(ValueError):
+        mk(con, question='bad \ud800')
+
+
+def test_identical_resubmit_keeps_pending_yes(con):
+    a = mk(con, kind='yesno', options=[], send=True, topic='m')
+    store.answer(con, a, store.get(con, a)['hash'], ['yes'], '', 'me')
+    assert mk(con, kind='yesno', options=[], send=True, topic='m') == a
+    assert store.open_cards(con)[0]['pending']

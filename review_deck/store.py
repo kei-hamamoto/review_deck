@@ -134,9 +134,20 @@ def validate(c: dict[str, Any]) -> dict[str, Any]:
             raise ValueError('action is only for yesno cards')
         # the command that will run is part of the card: if the config changes, the old YES does not run the new command
         action = {**action, 'hook': ACTION_HOOKS[action['type']]}
-    return {'kind': kind, 'question': q, 'detail': str(c.get('detail') or '').strip()[:600], 'lines': lines, 'options': options,
-            'send': send, 'created_by': by, 'reply_to': reply_to,
-            'action': action, 'topic': str(c.get('topic') or '').strip()[:120], 'due_hours': due_h}
+    out = {'kind': kind, 'question': q, 'detail': str(c.get('detail') or '').strip()[:600], 'lines': lines, 'options': options,
+           'send': send, 'created_by': by, 'reply_to': reply_to,
+           'action': action, 'topic': str(c.get('topic') or '').strip()[:120], 'due_hours': due_h}
+    if not utf8_ok(json.dumps(out, ensure_ascii=False)):
+        raise ValueError('text must be valid Unicode (no lone surrogates)')
+    return out
+
+
+def utf8_ok(s: str) -> bool:
+    try:
+        s.encode('utf-8')
+        return True
+    except UnicodeEncodeError:
+        return False
 
 
 def row_to_card(r: sqlite3.Row) -> dict[str, Any]:
@@ -195,8 +206,9 @@ def _create(con, c: dict[str, Any], h: str, now: float) -> str:
             if r['due_at'] <= now and not answered:
                 _expire(con, r, now)                       # it ran out before the re-ask: report that first
             elif r['hash'] == h:
+                # identical re-submit is not a re-ask: keep the card (and any pending YES on it), extend its due time
                 con.execute('UPDATE cards SET due_at = MAX(due_at, ?) WHERE id = ?', (due, r['id']))
-                return r['id']                            # identical re-submit: keep the card, extend its due time
+                return r['id']
         _finalize(con, now)                                # a YES whose cancel window has passed stays a YES
         same = con.execute("SELECT * FROM cards WHERE created_by = ? AND topic = ? AND status = 'open'",
                            (c['created_by'], c['topic'])).fetchall()
@@ -263,6 +275,11 @@ def answer(con, cid: str, seen_hash: str, pick: Any, note: str, by: str, now: fl
             raise Refused('This card has expired')
         if seen_hash != c['hash']:
             raise Refused('The card has changed. Reload and look again')
+        act = c['action']
+        if act and act.get('hook') != ACTION_HOOKS.get(act.get('type')):
+            raise Refused('The action behind this card has changed. Ask again')
+        if not utf8_ok(str(note or '')):
+            raise Refused('The note has characters that cannot be saved')
         if con.execute('SELECT 1 FROM answers WHERE card_id = ?', (cid,)).fetchone():
             raise Refused('Already answered')
         p = _check_pick(c, pick)

@@ -101,26 +101,33 @@ def run_actions(con, actions: dict[str, Hook] | None = None) -> None:
                           JOIN cards c ON c.id = a.card_id WHERE a.state = 'final'
                           AND ('answer:' || a.id) NOT IN (SELECT key FROM events) ORDER BY a.id""").fetchall()
     for r in rows:
-        card = store.row_to_card(r)
-        pick = json.loads(r['pick_json'])
-        result = None
-        act = card['action']
-        if act and pick == ['yes'] and r['ahash'] == card['hash']:
-            hook = actions.get(act['type'])
-            if hook is None or act.get('hook') != store.ACTION_HOOKS.get(act['type']):
-                result = 'not run: the action command is missing or changed since the card was created'
-            elif store.claim_action(con, r['aid'], card['id']):   # claimed before running: never twice
-                try:
-                    result = hook({'card': card, 'answer': {'pick': pick, 'note': r['note'], 'by': r['by'], 'at': r['at']}})
-                except Exception as e:                            # a crash is not retried
-                    result = f'failed: {type(e).__name__}: {str(e)[:200]}'
-                store.finish_action(con, r['aid'], result)
-            else:
-                got = con.execute('SELECT result FROM actions WHERE answer_id = ?', (r['aid'],)).fetchone()
-                result = (got['result'] if got else None) or 'already run (see the log)'
-        store.queue_answer(con, f'answer:{r["aid"]}', {
-            'type': 'answer', 'card': card, 'pick': pick, 'answer_text': answer_text(card, pick), 'note': r['note'],
-            'by': r['by'], 'at': r['at'], 'action_result': result})
+        try:
+            _run_one(con, r, actions)
+        except Exception as e:                                     # one bad answer must not hold up the others
+            log(f'answer {r["aid"]} not queued: {type(e).__name__}: {e}')
+
+
+def _run_one(con, r, actions: dict[str, Hook]) -> None:
+    card = store.row_to_card(r)
+    pick = json.loads(r['pick_json'])
+    result = None
+    act = card['action']
+    if act and pick == ['yes'] and r['ahash'] == card['hash']:
+        hook = actions.get(act['type'])
+        if hook is None or act.get('hook') != store.ACTION_HOOKS.get(act['type']):
+            result = 'not run: the action command is missing or changed since the card was created'
+        elif store.claim_action(con, r['aid'], card['id']):   # claimed before running: never twice
+            try:
+                result = hook({'card': card, 'answer': {'pick': pick, 'note': r['note'], 'by': r['by'], 'at': r['at']}})
+            except Exception as e:                            # a crash is not retried
+                result = f'failed: {type(e).__name__}: {str(e)[:200]}'
+            store.finish_action(con, r['aid'], result)
+        else:
+            got = con.execute('SELECT result FROM actions WHERE answer_id = ?', (r['aid'],)).fetchone()
+            result = (got['result'] if got else None) or 'already run (see the log)'
+    store.queue_answer(con, f'answer:{r["aid"]}', {
+        'type': 'answer', 'card': card, 'pick': pick, 'answer_text': answer_text(card, pick), 'note': r['note'],
+        'by': r['by'], 'at': r['at'], 'action_result': result})
 
 
 def deliver(con, deliver_hook: Hook | None = None, actions: dict[str, Hook] | None = None) -> int:
