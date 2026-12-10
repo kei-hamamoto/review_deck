@@ -434,3 +434,11 @@ def test_config_guards(tmp_path, monkeypatch):
                                              encoding='utf-8')
     config.load(tmp_path / 'sub' / 'c.json')
     assert store.ACTION_HOOKS['a'] != d1               # same command from another folder is a different command
+
+
+def test_action_grace_at_least_60(con, monkeypatch):
+    monkeypatch.setattr(store, 'SEND_GRACE', 30)
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    assert store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')['left'] == 60
+    s = mk(con, kind='yesno', options=[], send=True, question='mail')
+    assert store.answer(con, s, store.get(con, s)['hash'], ['yes'], '', 'me')['left'] == 30

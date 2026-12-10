@@ -25,6 +25,7 @@ SEND_GRACE = 60          # seconds a "send" YES can still be cancelled
 ACTION_HOOKS: dict[str, str] = {}   # action type -> digest of its configured command (filled from config)
 KINDS = ('yesno', 'one', 'many')
 DELIVER_TRIES = 5
+ACTION_GRACE = 60       # a YES that runs an action can always be undone for at least this long
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cards (
@@ -285,12 +286,13 @@ def answer(con, cid: str, seen_hash: str, pick: Any, note: str, by: str, now: fl
         p = _check_pick(c, pick)
         sending = c['send'] and p == ['yes']
         state = 'pending' if sending else 'final'
-        final_at = now + SEND_GRACE if sending else now
+        grace = max(SEND_GRACE, ACTION_GRACE) if c['action'] else SEND_GRACE
+        final_at = now + grace if sending else now
         cur = con.execute('INSERT INTO answers (card_id, hash, pick_json, note, by, at, state, final_at) VALUES (?,?,?,?,?,?,?,?)',
                           (cid, c['hash'], json.dumps(p), str(note or '')[:500], by, now, state, final_at))
         if not sending:
             con.execute("UPDATE cards SET status = 'answered', closed_at = ? WHERE id = ?", (now, cid))
-        return {'answer_id': cur.lastrowid, 'state': state, 'left': float(SEND_GRACE) if sending else 0.0}
+        return {'answer_id': cur.lastrowid, 'state': state, 'left': float(grace) if sending else 0.0}
 
 
 def cancel(con, cid: str, answer_id: int, by: str, now: float | None = None) -> None:

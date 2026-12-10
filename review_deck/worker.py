@@ -66,10 +66,11 @@ def ingest(con, inbox: Path | None = None) -> int:
         try:
             if f.is_symlink() or not f.is_file():
                 raise ValueError('not a regular file')
+            read_at = time.time()                       # a re-ask counts from when it was read, not when the lock was free
             req = json.loads(f.read_text(encoding='utf-8'))
             if not isinstance(req, dict):
                 raise ValueError('request must be a JSON object')
-            cid = store.create(con, req, req_id=rid)       # same request id -> same card, even after a crash
+            cid = store.create(con, req, now=read_at, req_id=rid)   # same request id -> same card, even after a crash
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, OSError) as e:
             try:
                 _write_atomic(made_dir / f'{rid}.json', json.dumps({'error': str(e)[:300]}, ensure_ascii=False))

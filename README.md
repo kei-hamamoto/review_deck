@@ -36,7 +36,7 @@ It is built to be boring and safe:
 ```bash
 git clone https://github.com/kei-hamamoto/review_deck.git
 cd review_deck
-cp config.example.json data/config.json   # create data/ first; edit users / devices / hooks
+cp config.example.json data/config.json   # create data/ first; edit users / devices / hooks (keep real settings in data/, never commit them)
 python -m review_deck.server               # listens on 127.0.0.1:4331
 ```
 
@@ -102,7 +102,7 @@ A local LLM example (Ollama drafts the options, you pick): [`examples/ollama_ask
 | `detail`, `lines` | optional context; `lines` is a list of `[label, text]` |
 | `created_by` | who is asking (shown on the card) |
 | `reply_to` | any JSON object; passed back to your deliver hook. Fixed when the card is created |
-| `topic` | asking again with the same `created_by` + `topic` closes the older open card (counted when the server takes the request, not when it was written). Re-sending an identical card is not a re-ask: you get the same card back |
+| `topic` | without a topic every request is a new card. Asking again with the same `created_by` + `topic` closes the older open card (counted when the server takes the request, not when it was written). Re-sending an identical card is not a re-ask: you get the same card back |
 | `due_hours` | default 24 |
 | `send` | `yesno` only: Yes can be undone for `send_grace_seconds`. Always on for cards with an `action` |
 | `action` | `{"type": "<name>", ...}`; runs `hooks.actions.<name>` once on Yes |
