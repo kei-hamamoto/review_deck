@@ -69,7 +69,7 @@ def ingest(con, inbox: Path | None = None) -> int:
             _write_atomic(made_dir / f'{rid}.json', json.dumps({'card': cid}))
             f.unlink()
             n += 1
-        except (ValueError, KeyError, TypeError, AttributeError, OSError) as e:
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, OSError) as e:
             try:
                 _write_atomic(made_dir / f'{rid}.json', json.dumps({'error': str(e)[:300]}, ensure_ascii=False))
                 os.replace(f, bad_dir / f'{rid}.{uuid.uuid4().hex[:6]}.json')
@@ -118,22 +118,24 @@ def run_actions(con, actions: dict[str, Hook] | None = None) -> None:
 
 def deliver(con, deliver_hook: Hook | None = None, actions: dict[str, Hook] | None = None) -> int:
     """Run pending actions, then hand every queued event to outbox.jsonl and the deliver hook.
-    A crash before an event is marked done means it is sent again (at least once; de-duplicate on payload["event"])."""
+    At least once: a crash before an event is marked done, or a failed hook (retried up to DELIVER_TRIES times),
+    means it is handed over again. De-duplicate on payload["event"]."""
     run_actions(con, actions)
     n = 0
     for ev in store.queued(con):
         payload = json.loads(ev['payload_json'])
-        with open(store.DATA / 'outbox.jsonl', 'a', encoding='utf-8') as f:
-            f.write(json.dumps(payload, ensure_ascii=False) + '\n')
+        if ev['tries'] == 0:                                       # the outbox gets each event once (plus after a crash)
+            with open(store.DATA / 'outbox.jsonl', 'a', encoding='utf-8') as f:
+                f.write(json.dumps(payload, ensure_ascii=False) + '\n')
         if deliver_hook is None:
             store.mark_event(con, ev['id'], 'done', 'outbox')
         else:
             try:
                 deliver_hook(payload)
                 store.mark_event(con, ev['id'], 'done', 'ok')
-            except Exception as e:                                 # not retried: see worker.log and the outbox
-                store.mark_event(con, ev['id'], 'failed', f'{type(e).__name__}: {e}')
-                log(f'deliver failed {payload["event"]}: {type(e).__name__}: {e}')
+            except Exception as e:                                 # retried on the next ticks, then given up
+                state = store.retry_or_fail(con, ev['id'], f'{type(e).__name__}: {e}', store.DELIVER_TRIES)
+                log(f'deliver failed {payload["event"]} ({state}): {type(e).__name__}: {e}')
         n += 1
     return n
 

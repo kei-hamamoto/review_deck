@@ -46,8 +46,12 @@ def allowed(headers, cfg: config_mod.Config | None = None) -> str | None:
 
 
 def record(row: dict) -> None:
-    with _lock, open(store.DATA / 'answers.jsonl', 'a', encoding='utf-8') as f:
-        f.write(json.dumps({'at': time.strftime('%Y-%m-%dT%H:%M:%S'), **row}, ensure_ascii=False) + '\n')
+    """Extra audit log. The database is the record; a failure here must not turn a saved answer into an error."""
+    try:
+        with _lock, open(store.DATA / 'answers.jsonl', 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'at': time.strftime('%Y-%m-%dT%H:%M:%S'), **row}, ensure_ascii=False) + '\n')
+    except OSError as e:
+        worker.log(f'answers.jsonl not written: {e}')
 
 
 def public(c: dict) -> dict:
@@ -100,7 +104,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(401 if CFG.auth_mode == 'token' else 403, {'error': 'not allowed from this device', 'auth': CFG.auth_mode})
         # Only our own page can post: it sends a custom header and JSON. A browser will not send either cross-site
         # without a CORS preflight, which this server never approves.
-        if self.headers.get('X-Review-Deck') != '1' or not (self.headers.get('Content-Type') or '').startswith('application/json'):
+        ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+        if self.headers.get('X-Review-Deck') != '1' or ctype != 'application/json':
             return self._json(403, {'error': 'bad request origin'})
         if 'chunked' in (self.headers.get('Transfer-Encoding') or '').lower():
             return self._json(411, {'error': 'length required'})

@@ -69,13 +69,13 @@ const T = JA ? {
   title: '確認', demo: '見本です。押しても何も起きません。', left: (n) => `あと ${n} 件`, empty: '今は確認する物はありません 🎉',
   from: (s) => `${s}から`, due: '期限', send: '送る物', min: (n) => `あと ${n} 分`, hour: (n) => `あと ${n} 時間`, day: (n) => `あと ${n} 日`,
   no: 'ノー', yes: 'イエス', yesSend: 'イエス（次に送る）', many: '当てはまる物を全部選んでください（無ければ選ばずに「当てはまる物なし」）', one: '1 つ選んでください',
-  note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: '送る', sendingIn: (n) => `あと ${n} 秒で送ります`, cancel: '取り消す',
+  note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: '送る', sendingIn: (n) => `あと ${n} 秒で送ります`, cancel: '取り消す', sendingNow: '送ります（もう取り消せません）',
   none: '当てはまる物なし', answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
 } : {
   title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
   from: (s) => `from ${s}`, due: 'due', send: 'sends', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
   no: 'No', yes: 'Yes', yesSend: 'Yes (then send)', many: 'Choose all that apply (or none)', one: 'Choose one',
-  note: 'Note (optional)', answer: 'Answer', sendBtn: 'Send', sendingIn: (n) => `Sending in ${n} s`, cancel: 'Undo',
+  note: 'Note (optional)', answer: 'Answer', sendBtn: 'Send', sendingIn: (n) => `Sending in ${n} s`, cancel: 'Undo', sendingNow: 'Sending (can no longer be undone)',
   none: 'None of these', answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
 };
 document.getElementById('h1').textContent = T.title;
@@ -165,6 +165,7 @@ function cardEl(c) {
   }
   const pending = c.pending || s.demoPending;
   if (pending) {
+    if (pending.left <= 0) { el.appendChild($(`<div class="undo"><span>${T.sendingNow}</span></div>`)); return el; }
     const u = $(`<div class="undo"><span>${T.sendingIn(pending.left)}</span><button>${T.cancel}</button></div>`);
     u.querySelector('button').onclick = async () => {
       try {
@@ -180,7 +181,7 @@ function cardEl(c) {
     const g = $('<div class="yn"></div>');
     for (const [v, label, cls] of [['no', T.no, 'no'], ['yes', c.send ? T.yesSend : T.yes, 'yes']]) {
       const b = $(`<button class="btn ${cls} ${s.pick[0] === v ? 'on' : ''}">${label}</button>`);
-      b.onclick = () => { s.pick = [v]; render(); };
+      b.onclick = () => { if (!s.busy) { s.pick = [v]; render(); } };
       g.appendChild(b);
     }
     el.appendChild(g);
@@ -191,6 +192,7 @@ function cardEl(c) {
       const n = i + 1, on = s.pick.includes(n);
       const b = $(`<button class="btn opt ${multi ? 'multi' : ''} ${on ? 'on' : ''}"><span class="num">${n}</span><span>${esc(o)}</span></button>`);
       b.onclick = () => {
+        if (s.busy) return;
         if (multi) s.pick = on ? s.pick.filter((x) => x !== n) : [...s.pick, n].sort((a, b) => a - b);
         else s.pick = [n];
         render();
@@ -201,13 +203,17 @@ function cardEl(c) {
     el.appendChild($(`<p class="hint">${multi ? T.many : T.one}</p>`));
   }
   const t = $(`<textarea rows="1" placeholder="${T.note}">${esc(s.note)}</textarea>`);
+  t.disabled = !!s.busy;
   t.oninput = () => { s.note = t.value; };
   el.appendChild(t);
   const sending = c.send && s.pick[0] === 'yes';
   const noneOk = c.kind === 'many' && !s.pick.length;   // "many": answering with nothing picked means none apply
   const go = $(`<button class="btn go ${sending ? 'send' : ''}" ${s.pick.length || noneOk ? '' : 'disabled'}>${sending ? T.sendBtn : noneOk ? T.none : T.answer}</button>`);
   go.onclick = async () => {
+    if (s.busy) return;
+    s.busy = true;
     go.disabled = true;
+    const pick = [...s.pick], note = s.note;          // what is sent is what is shown as answered
     try {
       if (DEMO) {
         if (sending) {
@@ -217,9 +223,10 @@ function cardEl(c) {
         render();
         return;
       }
-      const r = await post(`/api/cards/${c.id}/answer`, { hash: c.hash, pick: s.pick, note: s.note });
-      if (r.state === 'final') done[c.id] = { pick: s.pick, note: s.note };
+      const r = await post(`/api/cards/${c.id}/answer`, { hash: c.hash, pick, note });
+      if (r.state === 'final') done[c.id] = { pick, note };
     } catch (e) { alert(e.message); }
+    s.busy = false;
     load();
   };
   el.appendChild(go);

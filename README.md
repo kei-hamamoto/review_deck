@@ -119,7 +119,7 @@ with the answer as JSON on stdin:
 
 Expired cards arrive as `{"event": "expired:K-0003", "type": "expired", "card": ...}`.
 Delivery is at least once: after a crash the same event may arrive again, so de-duplicate on `event`.
-If the deliver hook fails, the event is marked failed and not retried (it is still in the outbox and `worker.log`).
+If the deliver hook fails, it is retried on the next ticks (up to 5 times), then marked failed (see `worker.log`; the event is still in the outbox).
 
 [`examples/discord_webhook.py`](examples/discord_webhook.py) posts it to Discord (`DISCORD_WEBHOOK_URL` from the environment). It pings only `reply_to.mention`, never mentions typed into a note.
 

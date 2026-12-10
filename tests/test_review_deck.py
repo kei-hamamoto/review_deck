@@ -118,7 +118,7 @@ def test_deliver_once_with_fixed_reply_to(con, tmp_path):
     assert len((tmp_path / 'outbox.jsonl').read_text(encoding='utf-8').splitlines()) == 1
 
 
-def test_deliver_hook_failure_not_retried(con):
+def test_deliver_hook_failure_retried_then_given_up(con, tmp_path):
     cid = mk(con)
     store.answer(con, cid, store.get(con, cid)['hash'], [1], '', 'me')
     calls = []
@@ -126,9 +126,11 @@ def test_deliver_hook_failure_not_retried(con):
     def boom(p):
         calls.append(p)
         raise OSError('down')
-    worker.deliver(con, boom)
-    worker.deliver(con, boom)
-    assert len(calls) == 1
+    for _ in range(store.DELIVER_TRIES + 3):
+        worker.deliver(con, boom)
+    assert len(calls) == store.DELIVER_TRIES
+    assert con.execute('SELECT state FROM events').fetchone()[0] == 'failed'
+    assert len((tmp_path / 'outbox.jsonl').read_text(encoding='utf-8').splitlines()) == 1
 
 
 def test_action_runs_once_only_on_yes(con):
@@ -329,3 +331,34 @@ def test_post_needs_page_header(tmp_path, monkeypatch):
         assert post({'Content-Type': 'application/json', 'X-Review-Deck': '1'}) == 200
     finally:
         srv.shutdown()
+
+
+def test_request_id_kept_for_identical_reask_and_before_validation(con, monkeypatch):
+    req = {'kind': 'yesno', 'question': 'q', 'created_by': 'bot', 'topic': 't', 'action': ACT}
+    a = store.create(con, req, req_id='a')
+    assert store.create(con, req, req_id='b') == a
+    store.answer(con, a, store.get(con, a)['hash'], ['no'], '', 'me')
+    monkeypatch.setattr(store, 'ACTION_HOOKS', {})                  # action removed from config before the retry
+    assert store.create(con, req, req_id='b') == a
+
+
+def test_huge_due_hours_is_rejected_not_stuck(con, tmp_path):
+    inbox = tmp_path / 'inbox'
+    inbox.mkdir()
+    (inbox / 'a.json').write_text('{"kind": "one", "question": "q", "options": ["1", "2"], "created_by": "b", "due_hours": 1' + '0' * 309 + '}',
+                                  encoding='utf-8')
+    (inbox / 'b.json').write_text(json.dumps({'kind': 'one', 'question': 'q2', 'options': ['1', '2'], 'created_by': 'b'}), encoding='utf-8')
+    assert worker.ingest(con, inbox) == 1
+    assert 'error' in json.loads((tmp_path / 'made' / 'a.json').read_text())
+
+
+def test_reask_after_cancel_window_keeps_the_yes(con):
+    t0 = time.time()
+    a = mk(con, kind='yesno', options=[], send=True, topic='mail', action=ACT)
+    store.answer(con, a, store.get(con, a)['hash'], ['yes'], '', 'me', now=t0)
+    store.create(con, {'kind': 'yesno', 'question': 'changed', 'created_by': 'agent', 'topic': 'mail', 'send': True},
+                 now=t0 + store.SEND_GRACE + 1)
+    assert store.get(con, a)['status'] == 'answered'
+    ran = []
+    worker.deliver(con, lambda p: None, {'merge_pr': lambda p: ran.append(1) or 'ok'})
+    assert ran == [1]
