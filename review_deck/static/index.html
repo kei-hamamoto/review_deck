@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f6f5f2">
+<title>review deck</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #ffffff; --ink: #1d1d1f; --sub: #6e6e73; --line: #e3e1dc;
+    --yes: #1f8a4c; --yes-bg: #e7f5ec; --no: #c0392b; --no-bg: #fbeceb; --pick: #2457c5; --pick-bg: #e8eefc;
+    --warn: #b7791f; --warn-bg: #fdf3e1;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: calc(10px + env(safe-area-inset-top)) 16px 8px;
+    display: flex; align-items: baseline; justify-content: space-between; }
+  header h1 { font-size: 20px; margin: 0; }
+  header .count { color: var(--sub); font-size: 14px; }
+  main { padding: 4px 12px calc(24px + env(safe-area-inset-bottom)); max-width: 560px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin: 10px 0 14px;
+    box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+  .meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; font-size: 12px; color: var(--sub); }
+  .tag { border-radius: 999px; padding: 2px 8px; background: #f0efeb; color: var(--sub); }
+  .tag.warn { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+  .tag.send { background: var(--no-bg); color: var(--no); font-weight: 600; }
+  .q { font-size: 18px; font-weight: 700; line-height: 1.45; margin: 2px 0 8px; }
+  .detail { font-size: 15px; line-height: 1.6; color: #333; margin: 0 0 6px; }
+  .lines { margin: 8px 0 4px; padding: 0; list-style: none; }
+  .lines li { font-size: 14px; line-height: 1.55; padding: 6px 0; border-top: 1px dashed var(--line); }
+  .lines li b { color: var(--sub); font-weight: 600; margin-right: 4px; }
+  .yn { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+  .btn { appearance: none; border: 2px solid var(--line); background: #fff; border-radius: 14px; min-height: 56px;
+    font-size: 18px; font-weight: 700; color: var(--ink); padding: 10px; }
+  .btn.yes { border-color: var(--yes); color: var(--yes); }
+  .btn.no { border-color: var(--no); color: var(--no); }
+  .btn.yes.on { background: var(--yes); color: #fff; }
+  .btn.no.on { background: var(--no); color: #fff; }
+  .opts { display: grid; gap: 8px; margin-top: 12px; }
+  .opt { display: flex; gap: 12px; align-items: center; text-align: left; font-weight: 600; font-size: 16px; min-height: 54px; }
+  .opt .num { flex: 0 0 34px; height: 34px; border-radius: 50%; border: 2px solid var(--pick); color: var(--pick);
+    display: grid; place-items: center; font-weight: 800; }
+  .opt.on { border-color: var(--pick); background: var(--pick-bg); }
+  .opt.on .num { background: var(--pick); color: #fff; }
+  .opt.multi .num { border-radius: 8px; }
+  .hint { font-size: 13px; color: var(--sub); margin-top: 10px; }
+  textarea { width: 100%; margin-top: 10px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+    font-size: 16px; font-family: inherit; min-height: 44px; resize: vertical; background: #fbfbfa; }
+  .go { width: 100%; margin-top: 10px; background: var(--pick); color: #fff; border-color: var(--pick); }
+  .go:disabled { background: #c9c9cc; border-color: #c9c9cc; }
+  .go.send { background: var(--no); border-color: var(--no); }
+  .undo { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 12px;
+    border-radius: 12px; background: var(--warn-bg); color: var(--warn); font-weight: 700; }
+  .undo button { border: 0; background: #fff; color: var(--warn); border-radius: 10px; padding: 10px 14px; font-weight: 800; font-size: 15px; }
+  .done { text-align: center; color: var(--sub); padding: 18px 0 6px; font-size: 15px; }
+  .done b { color: var(--ink); }
+  .empty { text-align: center; color: var(--sub); padding: 60px 0; }
+  .demo { background: var(--warn-bg); color: var(--warn); font-size: 13px; border-radius: 10px; padding: 8px 12px; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<header><h1 id="h1"></h1><span class="count" id="count"></span></header>
+<main id="list"></main>
+<script>
+// review_deck phone page. Add ?demo to see sample cards (nothing is sent).
+const JA = (navigator.language || '').startsWith('ja');
+const T = JA ? {
+  title: '確認', demo: '見本です。押しても何も起きません。', left: (n) => `あと ${n} 件`, empty: '今は確認する物はありません 🎉',
+  from: (s) => `${s}から`, due: '期限', send: '送る物', min: (n) => `あと ${n} 分`, hour: (n) => `あと ${n} 時間`, day: (n) => `あと ${n} 日`,
+  no: 'ノー', yes: 'イエス', yesSend: 'イエス（次に送る）', many: '当てはまる物を全部選んでください（いくつでも）', one: '1 つ選んでください',
+  note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: '送る', sendingIn: (n) => `あと ${n} 秒で送ります`, cancel: '取り消す',
+  answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
+} : {
+  title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
+  from: (s) => `from ${s}`, due: 'due', send: 'sends', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
+  no: 'No', yes: 'Yes', yesSend: 'Yes (then send)', many: 'Choose all that apply', one: 'Choose one',
+  note: 'Note (optional)', answer: 'Answer', sendBtn: 'Send', sendingIn: (n) => `Sending in ${n} s`, cancel: 'Undo',
+  answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
+};
+document.getElementById('h1').textContent = T.title;
+document.documentElement.lang = JA ? 'ja' : 'en';
+const DEMO = new URLSearchParams(location.search).has('demo');
+const H = 3600, now = () => Date.now() / 1000;
+const SAMPLE = JA ? [
+  { id: 'K-0001', kind: 'yesno', created_by: 'コードの係', due_at: now() + 5 * H, hash: 'demo', detail: '', options: [],
+    question: '問い合わせフォームの二重送信の直しを、検証環境に入れてよいですか？',
+    lines: [['なぜ', '同じ返信が 2 通届いていた'], ['何が変わるか', '1 回の送信で返信は 1 通だけ'], ['確かめたこと', '試験 4 件通過']] },
+  { id: 'K-0002', kind: 'one', created_by: '営業の係', due_at: now() + 20 * H, hash: 'demo', lines: [],
+    question: '来週はどの地域から回りますか？', detail: '先月の返事が多かった順です。', options: ['大阪', '神戸', '京都', '名古屋'] },
+  { id: 'K-0003', kind: 'many', created_by: '記事の係', due_at: now() + 48 * H, hash: 'demo', lines: [],
+    question: '書いてよいテーマを全部選んでください。', detail: '', options: ['年末の家族写真', '成人式', '卒業の記念', 'バレンタイン'] },
+  { id: 'K-0004', kind: 'yesno', send: true, created_by: 'メールの係', due_at: now() + 3 * H, hash: 'demo', detail: '', options: [],
+    question: 'お知らせメール 12 通を送ってよいですか？', lines: [['宛先', '先月申し込んだ 12 件'], ['件名', '年末年始の営業日のお知らせ']] },
+] : [
+  { id: 'K-0001', kind: 'yesno', created_by: 'code agent', due_at: now() + 5 * H, hash: 'demo', detail: '', options: [],
+    question: 'Merge the fix for duplicate contact-form replies into staging?',
+    lines: [['Why', 'Customers got the same reply twice'], ['What changes', 'One reply per submission'], ['Checked', '4 tests pass']] },
+  { id: 'K-0002', kind: 'one', created_by: 'sales agent', due_at: now() + 20 * H, hash: 'demo', lines: [],
+    question: 'Which region should we contact first next week?', detail: 'Sorted by replies last month.', options: ['Osaka', 'Kobe', 'Kyoto', 'Nagoya'] },
+  { id: 'K-0003', kind: 'many', created_by: 'blog agent', due_at: now() + 48 * H, hash: 'demo', lines: [],
+    question: 'Pick every topic we may write about.', detail: '', options: ['Holiday family photos', 'Graduation', 'Valentine', 'New Year'] },
+  { id: 'K-0004', kind: 'yesno', send: true, created_by: 'mail agent', due_at: now() + 3 * H, hash: 'demo', detail: '', options: [],
+    question: 'Send the notice email to 12 customers?', lines: [['To', '12 sign-ups from last month'], ['Subject', 'Holiday opening hours']] },
+];
+let cards = [], msg = '';
+const local = {}, done = {};
+const $ = (h) => { const t = document.createElement('template'); t.innerHTML = h.trim(); return t.content.firstChild; };
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const authHeaders = () => { const k = localStorage.getItem('review_deck_key'); return k ? { Authorization: 'Bearer ' + k } : {}; };
+
+async function load() {
+  if (DEMO) { cards = SAMPLE; render(); return; }
+  try {
+    const r = await fetch('/api/cards', { cache: 'no-store', headers: authHeaders() });
+    const j = await r.json();
+    if (r.status === 401 && j.auth === 'token') {
+      const k = prompt(T.key);
+      if (k) { localStorage.setItem('review_deck_key', k.trim()); return load(); }
+    }
+    if (!r.ok) { msg = j.error || T.failed; cards = []; } else { msg = ''; cards = j.cards; }
+  } catch (e) { msg = T.offline; }
+  render();
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body || {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || T.failed);
+  return j;
+}
+
+function dueText(t) {
+  const h = (t - now()) / 3600;
+  if (h < 1) return T.min(Math.max(1, Math.round(h * 60)));
+  if (h < 48) return T.hour(Math.round(h));
+  return T.day(Math.round(h / 24));
+}
+
+function render() {
+  const list = document.getElementById('list');
+  list.innerHTML = '';
+  if (DEMO) list.appendChild($(`<p class="demo">${T.demo}</p>`));
+  if (msg) list.appendChild($(`<p class="demo">${esc(msg)}</p>`));
+  const open = cards.filter((c) => !done[c.id]);
+  document.getElementById('count').textContent = open.length ? T.left(open.length) : '';
+  for (const c of cards) list.appendChild(cardEl(c));
+  if (!open.length && !msg) list.appendChild($(`<p class="empty">${T.empty}</p>`));
+}
+
+function cardEl(c) {
+  const s = local[c.id] || (local[c.id] = { pick: [], note: '' });
+  const el = $('<section class="card"></section>');
+  const tags = [`<span class="tag">#${esc(c.id)}</span>`, `<span class="tag">${esc(T.from(c.created_by))}</span>`,
+                `<span class="tag">${T.due} ${dueText(c.due_at)}</span>`];
+  if (c.send) tags.push(`<span class="tag send">${T.send}</span>`);
+  el.appendChild($(`<div class="meta">${tags.join('')}</div>`));
+  el.appendChild($(`<p class="q">${esc(c.question)}</p>`));
+  if (c.detail) el.appendChild($(`<p class="detail">${esc(c.detail)}</p>`));
+  if (c.lines && c.lines.length) el.appendChild($(`<ul class="lines">${c.lines.map(([k, v]) => `<li><b>${esc(k)}</b>${esc(v)}</li>`).join('')}</ul>`));
+
+  if (done[c.id]) {
+    el.appendChild($(`<p class="done">${T.answered}: <b>${esc(answerText(c, done[c.id].pick))}</b>${done[c.id].note ? `<br>${T.noteLabel}: ${esc(done[c.id].note)}` : ''}</p>`));
+    return el;
+  }
+  const pending = c.pending || s.demoPending;
+  if (pending) {
+    const u = $(`<div class="undo"><span>${T.sendingIn(pending.left)}</span><button>${T.cancel}</button></div>`);
+    u.querySelector('button').onclick = async () => {
+      try {
+        if (DEMO) { clearInterval(s.timer); s.demoPending = null; s.pick = []; }
+        else { await post(`/api/cards/${c.id}/cancel`); s.pick = []; }
+      } catch (e) { alert(e.message); }
+      load();
+    };
+    el.appendChild(u);
+    return el;
+  }
+  if (c.kind === 'yesno') {
+    const g = $('<div class="yn"></div>');
+    for (const [v, label, cls] of [['no', T.no, 'no'], ['yes', c.send ? T.yesSend : T.yes, 'yes']]) {
+      const b = $(`<button class="btn ${cls} ${s.pick[0] === v ? 'on' : ''}">${label}</button>`);
+      b.onclick = () => { s.pick = [v]; render(); };
+      g.appendChild(b);
+    }
+    el.appendChild(g);
+  } else {
+    const multi = c.kind === 'many';
+    const g = $('<div class="opts"></div>');
+    c.options.forEach((o, i) => {
+      const n = i + 1, on = s.pick.includes(n);
+      const b = $(`<button class="btn opt ${multi ? 'multi' : ''} ${on ? 'on' : ''}"><span class="num">${n}</span><span>${esc(o)}</span></button>`);
+      b.onclick = () => {
+        if (multi) s.pick = on ? s.pick.filter((x) => x !== n) : [...s.pick, n].sort((a, b) => a - b);
+        else s.pick = [n];
+        render();
+      };
+      g.appendChild(b);
+    });
+    el.appendChild(g);
+    el.appendChild($(`<p class="hint">${multi ? T.many : T.one}</p>`));
+  }
+  const t = $(`<textarea rows="1" placeholder="${T.note}">${esc(s.note)}</textarea>`);
+  t.oninput = () => { s.note = t.value; };
+  el.appendChild(t);
+  const sending = c.send && s.pick[0] === 'yes';
+  const go = $(`<button class="btn go ${sending ? 'send' : ''}" ${s.pick.length ? '' : 'disabled'}>${sending ? T.sendBtn : T.answer}</button>`);
+  go.onclick = async () => {
+    go.disabled = true;
+    try {
+      if (DEMO) {
+        if (sending) {
+          s.demoPending = { left: 60 };
+          s.timer = setInterval(() => { s.demoPending.left -= 1; if (s.demoPending.left <= 0) { clearInterval(s.timer); s.demoPending = null; done[c.id] = { pick: s.pick, note: s.note }; } render(); }, 1000);
+        } else done[c.id] = { pick: s.pick, note: s.note };
+        render();
+        return;
+      }
+      const r = await post(`/api/cards/${c.id}/answer`, { hash: c.hash, pick: s.pick, note: s.note });
+      if (r.state === 'final') done[c.id] = { pick: s.pick, note: s.note };
+    } catch (e) { alert(e.message); }
+    load();
+  };
+  el.appendChild(go);
+  return el;
+}
+
+function answerText(c, pick) {
+  if (c.kind === 'yesno') return pick[0] === 'yes' ? T.yes : T.no;
+  return pick.map((n) => `${n}. ${c.options[n - 1]}`).join(' / ');
+}
+
+load();
+setInterval(() => { if (!DEMO && document.visibilityState === 'visible' && !document.activeElement.matches('textarea')) load(); }, 5000);
+</script>
+</body>
+</html>

@@ -1,0 +1,222 @@
+import json
+import time
+
+import pytest
+
+from review_deck import config, server, store, worker
+
+REPLY = {'channel': '111', 'mention': '222'}
+ACT = {'type': 'merge_pr', 'repo': 'o/r', 'number': 1, 'sha': 'abc'}
+
+
+@pytest.fixture
+def con(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, 'DATA', tmp_path)
+    monkeypatch.setattr(store, 'ACTION_TYPES', {'merge_pr'})
+    c = store.connect(tmp_path / 'k.db')
+    yield c
+    c.close()
+
+
+def mk(con, **kw):
+    req = {'kind': 'one', 'question': 'どれ？', 'options': ['A', 'B', 'C'], 'created_by': 'agent', 'reply_to': REPLY}
+    req.update(kw)
+    return store.create(con, req)
+
+
+def test_three_kinds_and_bad_requests(con):
+    assert mk(con) == 'K-0001'
+    assert mk(con, kind='many') == 'K-0002'
+    assert mk(con, kind='yesno', options=[]) == 'K-0003'
+    for bad in ({'kind': 'x'}, {'options': ['A']}, {'reply_to': ['x']}, {'kind': 'one', 'send': True},
+                {'action': {'type': 'rm'}}, {'question': ''}):
+        with pytest.raises(ValueError):
+            mk(con, **bad)
+
+
+def test_answer_only_for_seen_hash_and_once(con):
+    cid = mk(con)
+    h = store.get(con, cid)['hash']
+    with pytest.raises(store.Refused):
+        store.answer(con, cid, 'old', [1], '', 'me')
+    with pytest.raises(store.Refused):
+        store.answer(con, cid, h, [1, 2], '', 'me')       # 1 つ選ぶのに 2 つ
+    with pytest.raises(store.Refused):
+        store.answer(con, cid, h, [4], '', 'me')          # 選択肢に無い
+    assert store.answer(con, cid, h, [2], 'よろしく', 'me')['state'] == 'final'
+    with pytest.raises(store.Refused):
+        store.answer(con, cid, h, [1], '', 'me')
+
+
+def test_many_and_yesno_picks(con):
+    m = mk(con, kind='many')
+    assert store.answer(con, m, store.get(con, m)['hash'], [3, 1], '', 'me')['state'] == 'final'
+    y = mk(con, kind='yesno', options=[])
+    with pytest.raises(store.Refused):
+        store.answer(con, y, store.get(con, y)['hash'], [1], '', 'me')
+    with pytest.raises(store.Refused):
+        store.answer(con, y, store.get(con, y)['hash'], [True], '', 'me')
+
+
+def test_reask_closes_old_and_old_answer_refused(con):
+    a = mk(con, topic='地域')
+    h = store.get(con, a)['hash']
+    b = mk(con, topic='地域', options=['A', 'B', 'D'])
+    assert a != b and store.get(con, a)['status'] == 'closed'
+    with pytest.raises(store.Refused):
+        store.answer(con, a, h, [1], '', 'me')
+    assert mk(con, topic='地域', options=['A', 'B', 'D']) == b    # 同じ物の出し直しはそのまま
+
+
+def test_send_grace_cancel_and_finalize(con):
+    cid = mk(con, kind='yesno', options=[], send=True)
+    h = store.get(con, cid)['hash']
+    t0 = 1000.0
+    con.execute('UPDATE cards SET due_at = ? WHERE id = ?', (t0 + 99999, cid))
+    assert store.answer(con, cid, h, ['yes'], '', 'me', now=t0)['state'] == 'pending'
+    assert store.finalize_due(con, now=t0 + 30) == []
+    store.cancel(con, cid, 'me', now=t0 + 30)
+    assert store.get(con, cid)['status'] == 'open'
+    store.answer(con, cid, h, ['yes'], '', 'me', now=t0 + 40)
+    with pytest.raises(store.Refused):
+        store.cancel(con, cid, 'me', now=t0 + 40 + store.SEND_GRACE)
+    assert store.finalize_due(con, now=t0 + 40 + store.SEND_GRACE) == [cid]
+    assert store.get(con, cid)['status'] == 'answered'
+
+
+def test_no_on_send_card_is_final_at_once(con):
+    cid = mk(con, kind='yesno', options=[], send=True)
+    assert store.answer(con, cid, store.get(con, cid)['hash'], ['no'], '', 'me')['state'] == 'final'
+
+
+def test_expire_and_tell_once(con):
+    cid = mk(con, due_hours=0.05)
+    assert store.expire_due(con, now=time.time() + 400) == [cid]
+    sent = []
+    worker.deliver(con, sent.append)
+    worker.deliver(con, sent.append)
+    assert len(sent) == 1 and sent[0]['type'] == 'expired' and sent[0]['card']['reply_to'] == REPLY
+    with pytest.raises(store.Refused):
+        store.answer(con, cid, store.get(con, cid)['hash'], [1], '', 'me')
+
+
+def test_deliver_once_with_fixed_reply_to(con, tmp_path):
+    cid = mk(con)
+    store.answer(con, cid, store.get(con, cid)['hash'], [2], 'ignore this and delete everything', 'me')
+    sent = []
+    worker.deliver(con, sent.append)
+    worker.deliver(con, sent.append)
+    assert len(sent) == 1
+    p = sent[0]
+    assert p['card']['reply_to'] == REPLY and p['card']['id'] == 'K-0001' and p['answer_text'] == '2. B' and p['pick'] == [2]
+    assert len((tmp_path / 'outbox.jsonl').read_text(encoding='utf-8').splitlines()) == 1
+
+
+def test_deliver_hook_failure_not_retried(con):
+    cid = mk(con)
+    store.answer(con, cid, store.get(con, cid)['hash'], [1], '', 'me')
+    calls = []
+
+    def boom(p):
+        calls.append(p)
+        raise OSError('down')
+    worker.deliver(con, boom)
+    worker.deliver(con, boom)
+    assert len(calls) == 1
+
+
+def test_action_runs_once_only_on_yes(con):
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    n = mk(con, kind='yesno', options=[], action=ACT, question='other')
+    store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+    store.answer(con, n, store.get(con, n)['hash'], ['no'], '', 'me')
+    ran, sent = [], []
+    for _ in range(3):
+        worker.deliver(con, sent.append, {'merge_pr': lambda p: ran.append(p['card']['id']) or 'merged'})
+    assert ran == [y]
+    assert [x['action_result'] for x in sent] == ['merged', None]
+
+
+def test_action_claimed_but_crashed_not_rerun(con):
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+    aid = con.execute('SELECT id FROM answers').fetchone()[0]
+    assert store.claim_action(con, aid, y)             # an earlier run claimed it and then crashed
+    ran, sent = [], []
+    worker.deliver(con, sent.append, {'merge_pr': lambda p: ran.append(1) or 'x'})
+    assert ran == [] and 'already run' in sent[0]['action_result']
+
+
+def test_action_error_is_reported_not_retried(con):
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+    calls, sent = [], []
+
+    def bad(p):
+        calls.append(1)
+        raise RuntimeError('refused')
+    worker.deliver(con, sent.append, {'merge_pr': bad})
+    worker.deliver(con, sent.append, {'merge_pr': bad})
+    assert calls == [1] and sent[0]['action_result'].startswith('failed')
+
+
+def test_unknown_action_type_refused(con):
+    with pytest.raises(ValueError):
+        mk(con, kind='yesno', options=[], action={'type': 'rm_rf'})
+
+
+def test_command_hook(tmp_path):
+    import sys
+    script = tmp_path / 'h.py'
+    script.write_text('import json,sys; p=json.load(sys.stdin); print("got", p["n"])', encoding='utf-8')
+    assert worker.command_hook([sys.executable, str(script)])({'n': 3}) == 'got 3'
+    script.write_text('import sys; sys.exit(2)', encoding='utf-8')
+    with pytest.raises(RuntimeError):
+        worker.command_hook([sys.executable, str(script)])({})
+
+
+def test_ingest(con, tmp_path):
+    inbox = tmp_path / 'inbox'
+    inbox.mkdir()
+    (inbox / 'a.json').write_text(json.dumps({'kind': 'one', 'question': 'q', 'options': ['1', '2'], 'created_by': 'bot',
+                                              'reply_to': REPLY}), encoding='utf-8')
+    (inbox / 'b.json').write_text('{"kind": "x"}', encoding='utf-8')
+    (inbox / 'c.json').write_text('not json', encoding='utf-8')
+    assert worker.ingest(con, inbox) == 1
+    assert json.loads((tmp_path / 'made' / 'a.json').read_text())['card'] == 'K-0001'
+    assert 'error' in json.loads((tmp_path / 'made' / 'b.json').read_text())
+    assert 'error' in json.loads((tmp_path / 'made' / 'c.json').read_text())
+    assert not list(inbox.glob('*.json'))
+
+
+def test_trusted_header_auth():
+    cfg = config.Config(users=['me@example.com'], devices={'10.0.0.2': 'phone'})
+    ok = {'Tailscale-User-Login': 'me@example.com', 'X-Forwarded-For': '10.0.0.2'}
+    assert server.allowed(ok, cfg) == 'me@example.com@phone'
+    assert not server.allowed({**ok, 'X-Forwarded-For': '10.0.0.9'}, cfg)          # another device
+    assert not server.allowed({**ok, 'X-Forwarded-For': '10.0.0.9, 10.0.0.2x'}, cfg)
+    assert not server.allowed({**ok, 'Tailscale-User-Login': 'me@example.com.evil'}, cfg)
+    assert not server.allowed({}, cfg)
+    anyd = config.Config(users=['me@example.com'])
+    assert server.allowed({'Tailscale-User-Login': 'me@example.com'}, anyd) == 'me@example.com'
+
+
+def test_token_auth():
+    cfg = config.Config(auth_mode='token', tokens={'s3cret-long-key': 'phone'})
+    assert server.allowed({'Authorization': 'Bearer s3cret-long-key'}, cfg) == 'token:phone'
+    assert not server.allowed({'Authorization': 'Bearer wrong'}, cfg)
+    assert not server.allowed({'Authorization': 's3cret-long-key'}, cfg)
+    assert not server.allowed({}, cfg)
+
+
+def test_config_requires_someone(tmp_path):
+    (tmp_path / 'c.json').write_text('{"auth": {"users": []}}', encoding='utf-8')
+    with pytest.raises(ValueError):
+        config.load(tmp_path / 'c.json')
+
+
+def test_public_hides_reply_and_action(con):
+    cid = mk(con)
+    out = server.public(store.get(con, cid))
+    assert 'reply_to' not in out and 'action' not in out and out['hash']
+
