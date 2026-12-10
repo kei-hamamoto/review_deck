@@ -1,0 +1,18 @@
+[project]
+name = "review_deck"
+version = "0.1.0"
+description = "Answer yes/no and multiple-choice questions from your phone - a small approval inbox for local LLM agents"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+review-deck = "review_deck.server:main"
+review-deck-ask = "review_deck.ask:main"
+
+[tool.setuptools]
+packages = ["review_deck"]
+
+[tool.setuptools.package-data]
+review_deck = ["static/*.html"]
