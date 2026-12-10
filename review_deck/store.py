@@ -202,6 +202,10 @@ def _create(con, c: dict[str, Any], h: str, now: float) -> str:
     if c['topic']:
         same = con.execute("SELECT * FROM cards WHERE created_by = ? AND topic = ? AND status = 'open'",
                            (c['created_by'], c['topic'])).fetchall()
+        # only this creator + topic: a YES whose cancel window had passed when the request came in stays a YES
+        _finalize(con, now, c['created_by'], c['topic'])
+        same = con.execute("SELECT * FROM cards WHERE created_by = ? AND topic = ? AND status = 'open'",
+                           (c['created_by'], c['topic'])).fetchall()
         for r in same:
             answered = con.execute('SELECT 1 FROM answers WHERE card_id = ?', (r['id'],)).fetchone()
             if r['due_at'] <= now and not answered:
@@ -210,7 +214,6 @@ def _create(con, c: dict[str, Any], h: str, now: float) -> str:
                 # identical re-submit is not a re-ask: keep the card (and any pending YES on it), extend its due time
                 con.execute('UPDATE cards SET due_at = MAX(due_at, ?) WHERE id = ?', (due, r['id']))
                 return r['id']
-        _finalize(con, now)                                # a YES whose cancel window has passed stays a YES
         same = con.execute("SELECT * FROM cards WHERE created_by = ? AND topic = ? AND status = 'open'",
                            (c['created_by'], c['topic'])).fetchall()
         for r in same:
@@ -310,9 +313,14 @@ def finalize_due(con, now: float | None = None) -> list[str]:
         return _finalize(con, now)
 
 
-def _finalize(con, now: float) -> list[str]:
-    rows = con.execute("""SELECT a.id, a.card_id FROM answers a JOIN cards c ON c.id = a.card_id
-                          WHERE a.state = 'pending' AND a.final_at <= ? AND c.status = 'open'""", (now,)).fetchall()
+def _finalize(con, now: float, created_by: str | None = None, topic: str | None = None) -> list[str]:
+    q = """SELECT a.id, a.card_id FROM answers a JOIN cards c ON c.id = a.card_id
+           WHERE a.state = 'pending' AND a.final_at <= ? AND c.status = 'open'"""
+    args: list[Any] = [now]
+    if created_by is not None:
+        q += ' AND c.created_by = ? AND c.topic = ?'
+        args += [created_by, topic]
+    rows = con.execute(q, args).fetchall()
     for r in rows:
         con.execute("UPDATE answers SET state = 'final' WHERE id = ?", (r['id'],))
         con.execute("UPDATE cards SET status = 'answered', closed_at = ? WHERE id = ?", (now, r['card_id']))

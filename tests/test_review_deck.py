@@ -490,3 +490,37 @@ def test_first_seen_survives_retry(tmp_path):
 def test_public_shows_action_type(con):
     y = mk(con, kind='yesno', options=[], action=ACT)
     assert server.public(store.get(con, y))['action_type'] == 'merge_pr'
+
+
+def test_users_must_be_a_list(tmp_path, monkeypatch):
+    for k in ('DATA', 'SEND_GRACE', 'ACTION_HOOKS'):
+        monkeypatch.setattr(store, k, getattr(store, k))
+    (tmp_path / 'c.json').write_text(json.dumps({'auth': {'users': 'alice'}}), encoding='utf-8')
+    with pytest.raises(ValueError):
+        config.load(tmp_path / 'c.json')
+
+
+def test_reask_finalizes_only_its_own_topic(con):
+    t0 = 1000.0
+    a = store.create(con, {'kind': 'yesno', 'question': 'a', 'created_by': 'x', 'topic': 'A', 'send': True}, now=t0)
+    b = store.create(con, {'kind': 'yesno', 'question': 'b', 'created_by': 'x', 'topic': 'B', 'send': True}, now=t0)
+    store.answer(con, a, store.get(con, a)['hash'], ['yes'], '', 'me', now=t0)
+    store.answer(con, b, store.get(con, b)['hash'], ['yes'], '', 'me', now=t0)
+    store.create(con, {'kind': 'yesno', 'question': 'c', 'created_by': 'x', 'topic': 'A'}, now=t0 + 100)
+    assert store.get(con, a)['status'] == 'answered'
+    assert store.get(con, b)['status'] == 'open'           # B is not touched by a re-ask on A
+    store.create(con, {'kind': 'yesno', 'question': 'b2', 'created_by': 'x', 'topic': 'B'}, now=t0 + 30)
+    assert store.get(con, b)['status'] == 'closed'         # B's re-ask came inside B's window: B's YES is dropped
+
+
+def test_inbox_in_first_seen_order(con, tmp_path):
+    inbox = tmp_path / 'inbox'
+    inbox.mkdir()
+    (tmp_path / 'seen').mkdir()
+    (tmp_path / 'seen' / 'z.txt').write_text('100.0')
+    (tmp_path / 'seen' / 'a.txt').write_text('200.0')
+    for name, q in (('z', 'first'), ('a', 'second')):
+        (inbox / f'{name}.json').write_text(json.dumps({'kind': 'one', 'question': q, 'options': ['1', '2'], 'created_by': 'b'}),
+                                            encoding='utf-8')
+    worker.ingest(con, inbox)
+    assert store.get(con, 'K-0001')['question'] == 'first'

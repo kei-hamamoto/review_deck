@@ -50,6 +50,10 @@ def load(path: str | Path | None = None) -> Config:
         deliver_hook=hooks.get('deliver'), action_hooks=dict(hooks.get('actions') or {}),
         hook_timeout=int(hooks.get('timeout', 600)), hook_dir=path.resolve().parent,
     )
+    for name, val, typ in (('auth.users', auth.get('users', []), list), ('auth.devices', auth.get('devices', {}), dict),
+                           ('auth.tokens', auth.get('tokens', {}), dict), ('hooks.actions', hooks.get('actions', {}), dict)):
+        if not isinstance(val, typ) or not all(isinstance(x, str) and x for x in val):
+            raise ValueError(f'{name} must be a {typ.__name__} of non-empty strings')
     if cfg.auth_mode not in ('trusted_header', 'token'):
         raise ValueError('auth.mode must be "trusted_header" or "token"')
     if cfg.auth_mode == 'trusted_header' and not cfg.users:

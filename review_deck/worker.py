@@ -63,8 +63,11 @@ def _first_seen(inbox: Path, rid: str) -> float:
         return float(seen.read_text(encoding='ascii'))
     except (OSError, ValueError):
         at = time.time()
-        seen.parent.mkdir(parents=True, exist_ok=True)
-        _write_atomic(seen, repr(at))
+        try:
+            seen.parent.mkdir(parents=True, exist_ok=True)
+            _write_atomic(seen, repr(at))
+        except OSError as e:
+            log(f'first-seen time for {rid} not saved: {e}')
         return at
 
 
@@ -81,13 +84,20 @@ def ingest(con, inbox: Path | None = None) -> int:
     for d in (inbox, made_dir, bad_dir):
         d.mkdir(parents=True, exist_ok=True)
     n = 0
-    for f in sorted(inbox.glob('*.json')):
+    # note when each request was first taken, then handle them in that order
+    files = sorted(((_first_seen(inbox, f.stem), f.name, f) for f in inbox.glob('*.json')), key=lambda t: t[:2])
+    for read_at, _, f in files:
         rid = f.stem
         try:
             if f.is_symlink() or not f.is_file():
                 raise ValueError('not a regular file')
-            read_at = _first_seen(inbox, rid)          # a re-ask counts from when the server first took the request
-            req = json.loads(f.read_text(encoding='utf-8'))
+            try:
+                text = f.read_text(encoding='utf-8')
+            except UnicodeDecodeError as e:
+                raise ValueError(f'not UTF-8: {e}') from None
+            except OSError:
+                raise sqlite3.OperationalError('request not readable yet')   # keep the first-seen time, stop this tick
+            req = json.loads(text)
             if not isinstance(req, dict):
                 raise ValueError('request must be a JSON object')
             cid = store.create(con, req, now=read_at, req_id=rid)   # same request id -> same card, even after a crash
