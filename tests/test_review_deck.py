@@ -376,6 +376,7 @@ def test_ingest_publish_failure_keeps_success(con, tmp_path, monkeypatch):
     inbox.mkdir()
     (inbox / 'r.json').write_text(json.dumps({'kind': 'one', 'question': 'q', 'options': ['1', '2'], 'created_by': 'b'}), encoding='utf-8')
     real = worker._write_atomic
+    worker._first_seen(inbox, 'r')                        # first-seen saved before the disk goes bad
     monkeypatch.setattr(worker, '_write_atomic', lambda *a: (_ for _ in ()).throw(OSError('disk')))
     assert worker.ingest(con, inbox) == 0
     assert (inbox / 'r.json').exists() and not (tmp_path / 'made' / 'r.json').exists()
@@ -524,3 +525,13 @@ def test_inbox_in_first_seen_order(con, tmp_path):
                                             encoding='utf-8')
     worker.ingest(con, inbox)
     assert store.get(con, 'K-0001')['question'] == 'first'
+
+
+def test_unsaved_first_seen_stops_the_tick(con, tmp_path, monkeypatch):
+    inbox = tmp_path / 'inbox'
+    inbox.mkdir()
+    (inbox / 'r.json').write_text(json.dumps({'kind': 'one', 'question': 'q', 'options': ['1', '2'], 'created_by': 'b'}), encoding='utf-8')
+    monkeypatch.setattr(worker, '_write_atomic', lambda *a: (_ for _ in ()).throw(OSError('disk')))
+    with pytest.raises(sqlite3.OperationalError):
+        worker.ingest(con, inbox)
+    assert con.execute('SELECT COUNT(*) FROM cards').fetchone()[0] == 0

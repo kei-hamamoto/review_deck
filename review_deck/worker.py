@@ -66,8 +66,8 @@ def _first_seen(inbox: Path, rid: str) -> float:
         try:
             seen.parent.mkdir(parents=True, exist_ok=True)
             _write_atomic(seen, repr(at))
-        except OSError as e:
-            log(f'first-seen time for {rid} not saved: {e}')
+        except OSError as e:          # without a saved time a re-ask could be judged late: stop this tick, retry
+            raise sqlite3.OperationalError(f'first-seen time for {rid} not saved: {e}') from None
         return at
 
 
