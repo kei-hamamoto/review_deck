@@ -57,6 +57,7 @@ def record(row: dict) -> None:
 def public(c: dict) -> dict:
     """What the phone gets (no reply target, no action details)."""
     out = {k: c[k] for k in ('id', 'kind', 'question', 'detail', 'lines', 'options', 'send', 'created_by', 'hash', 'due_at')}
+    out['action_type'] = (c.get('action') or {}).get('type')     # a YES that runs something says what it runs
     if 'pending' in c:
         out['pending'] = c['pending']
     return out

@@ -102,7 +102,7 @@ A local LLM example (Ollama drafts the options, you pick): [`examples/ollama_ask
 | `detail`, `lines` | optional context; `lines` is a list of `[label, text]` |
 | `created_by` | who is asking (shown on the card) |
 | `reply_to` | any JSON object; passed back to your deliver hook. Fixed when the card is created |
-| `topic` | without a topic every request is a new card. Asking again with the same `created_by` + `topic` closes the older open card (counted from when the request file was written). Re-sending an identical card is not a re-ask: you get the same card back |
+| `topic` | without a topic every request is a new card. Asking again with the same `created_by` + `topic` closes the older open card (counted from when the server first took the request). Re-sending an identical card is not a re-ask: you get the same card back |
 | `due_hours` | default 24 |
 | `send` | `yesno` only: Yes can be undone for `send_grace_seconds`. Always on for cards with an `action` |
 | `action` | `{"type": "<name>", ...}`; runs `hooks.actions.<name>` once on Yes |

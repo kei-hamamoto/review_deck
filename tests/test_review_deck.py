@@ -475,3 +475,18 @@ def test_hook_program_pinned_and_missing_refused(tmp_path, monkeypatch):
     monkeypatch.setenv('PATH', str(Path(sys.executable).parent))
     cfg = config.load(tmp_path / 'c.json')
     assert Path(cfg.action_hooks['a'][0]).is_absolute()
+
+
+def test_first_seen_survives_retry(tmp_path):
+    inbox = tmp_path / 'inbox'
+    inbox.mkdir()
+    a = worker._first_seen(inbox, 'r')
+    time.sleep(0.01)
+    assert worker._first_seen(inbox, 'r') == a
+    worker._forget_seen(inbox, 'r')
+    assert worker._first_seen(inbox, 'r') > a
+
+
+def test_public_shows_action_type(con):
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    assert server.public(store.get(con, y))['action_type'] == 'merge_pr'

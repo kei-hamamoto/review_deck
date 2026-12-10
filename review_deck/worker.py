@@ -24,7 +24,6 @@ from typing import Any, Callable
 from . import store
 
 Hook = Callable[[dict], str]
-_first_seen: dict[str, float] = {}     # request id -> when the worker first saw it (kept across retries)
 
 
 def log(msg: str) -> None:
@@ -57,6 +56,25 @@ def _write_atomic(path: Path, data: str) -> None:
     os.replace(tmp, path)
 
 
+def _first_seen(inbox: Path, rid: str) -> float:
+    """When the server first took this request. Kept on disk, so a busy database or a restart does not move it."""
+    seen = inbox.parent / 'seen' / f'{rid}.txt'
+    try:
+        return float(seen.read_text(encoding='ascii'))
+    except (OSError, ValueError):
+        at = time.time()
+        seen.parent.mkdir(parents=True, exist_ok=True)
+        _write_atomic(seen, repr(at))
+        return at
+
+
+def _forget_seen(inbox: Path, rid: str) -> None:
+    try:
+        (inbox.parent / 'seen' / f'{rid}.txt').unlink()
+    except OSError:
+        pass
+
+
 def ingest(con, inbox: Path | None = None) -> int:
     inbox = inbox or store.DATA / 'inbox'
     made_dir, bad_dir = inbox.parent / 'made', inbox.parent / 'bad'
@@ -68,8 +86,7 @@ def ingest(con, inbox: Path | None = None) -> int:
         try:
             if f.is_symlink() or not f.is_file():
                 raise ValueError('not a regular file')
-            # a re-ask counts from when the request was written (survives restarts and a busy database)
-            read_at = _first_seen.setdefault(rid, min(time.time(), f.stat().st_mtime))
+            read_at = _first_seen(inbox, rid)          # a re-ask counts from when the server first took the request
             req = json.loads(f.read_text(encoding='utf-8'))
             if not isinstance(req, dict):
                 raise ValueError('request must be a JSON object')
@@ -83,9 +100,9 @@ def ingest(con, inbox: Path | None = None) -> int:
             except OSError as e2:
                 log(f'cannot move bad request {rid}: {e2}')
             log(f'rejected request {rid}: {e}')
-            _first_seen.pop(rid, None)
+            _forget_seen(inbox, rid)
             continue
-        _first_seen.pop(rid, None)
+        _forget_seen(inbox, rid)
         try:                                           # the card exists: publish it; a failure here is retried next tick
             _write_atomic(made_dir / f'{rid}.json', json.dumps({'card': cid}))
             f.unlink()
