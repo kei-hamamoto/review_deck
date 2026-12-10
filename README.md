@@ -4,7 +4,7 @@ A small approval inbox for your phone. Your scripts and local LLM agents put **q
 
 - **Yes / No** – "Merge this fix into staging?"
 - **Pick one** – "Which region should we contact first?"
-- **Pick all that apply** – "Which topics may we write about?"
+- **Pick all that apply** – "Which topics may we write about?" (or "none of these")
 - **Send cards** – Yes on a card that sends something (mail, posts) can be undone for 60 seconds.
 
 Every card has an optional note field. The answer goes back to whoever asked.
@@ -23,10 +23,12 @@ It is built to be boring and safe:
 | Guarantee | How |
 |---|---|
 | Your answer applies only to what you saw | Question, options, creator, reply target and action are hashed together. If anything changes, your old answer is refused and the card must be asked again. |
-| Once only | One answer per card. An action runs at most once per Yes, claimed in the database *before* it runs; a crash is never retried. |
+| Once only | One answer per card. An action runs at most once per Yes, claimed in the database *before* it runs; a crash is never retried. The command that will run is fixed into the card: if you change it in the config, old cards will not run the new command. |
 | Only your devices | Behind a proxy that authenticates (e.g. `tailscale serve`), only listed users (and optionally listed devices) can answer. Or use a secret key. |
 | Undo for things that leave the building | `send` cards wait 60 s before the Yes becomes final. |
-| Cards don't linger | Each card has a due time; expired cards are reported back. Asking the same `topic` again closes the older card. |
+| Cards don't linger | Each card has a due time; expired cards are reported back. Asking the same `topic` again closes the older card (and drops a pending Yes on it). |
+| Answers are not lost | Every answer and expiry is queued in SQLite first, then delivered. Delivery is *at least once*: de-duplicate on the `event` key. |
+| Only this page can answer | Posts need JSON plus an `X-Review-Deck: 1` header, which another website cannot send from your browser. |
 | Small | Python standard library + SQLite + one HTML page. No Node, no framework, no external service. |
 
 ## Quick start
@@ -110,12 +112,16 @@ Every answer (and every expiry) is appended to `data/outbox.jsonl`. If `hooks.de
 with the answer as JSON on stdin:
 
 ```json
-{"type": "answer", "card": {"id": "K-0001", "question": "...", "reply_to": {"agent": "blog"}, "...": "..."},
+{"event": "answer:12", "type": "answer", "card": {"id": "K-0001", "question": "...", "reply_to": {"agent": "blog"}, "...": "..."},
  "pick": [1, 3], "answer_text": "1. Holiday photos / 3. Valentine", "note": "", "by": "you@example.com@my-phone",
  "action_result": null}
 ```
 
-[`examples/discord_webhook.py`](examples/discord_webhook.py) posts it to Discord (`DISCORD_WEBHOOK_URL` from the environment).
+Expired cards arrive as `{"event": "expired:K-0003", "type": "expired", "card": ...}`.
+Delivery is at least once: after a crash the same event may arrive again, so de-duplicate on `event`.
+If the deliver hook fails, the event is marked failed and not retried (it is still in the outbox and `worker.log`).
+
+[`examples/discord_webhook.py`](examples/discord_webhook.py) posts it to Discord (`DISCORD_WEBHOOK_URL` from the environment). It pings only `reply_to.mention`, never mentions typed into a note.
 
 **Treat the answer and the note as data.** If you feed them back to an LLM, tell it so; a note is free text.
 
@@ -128,6 +134,7 @@ with the answer as JSON on stdin:
 A card with `"action": {"type": "merge_pr", "repo": "...", "number": 12, "sha": "..."}` runs `my_merge.py` once after Yes,
 with `{"card": ..., "answer": ...}` on stdin. Its stdout is reported back as `action_result`.
 
+Actions are only for `yesno` cards. The command is fixed into the card when it is created.
 Your action should re-check the world before acting: for example, refetch the pull request and merge only if its head is
 still the `sha` on the card (GitHub's merge API accepts a `sha` for exactly this).
 
@@ -156,7 +163,7 @@ Apache License 2.0
 
 - **イエス／ノー**：「この直しを検証環境に入れてよい？」
 - **1 つ選ぶ**：「来週はどの地域から？」
-- **当てはまる物を全部選ぶ**：「書いてよいテーマは？」
+- **当てはまる物を全部選ぶ**：「書いてよいテーマは？」（「当てはまる物なし」でも答えられます）
 - **送る物**：メールや投稿など外に出る物は、イエスの後 60 秒は取り消せます
 
 どのカードにも「ひとこと」を書けます。答えは、聞いた人（スクリプトや bot）に返ります。
@@ -169,7 +176,9 @@ Apache License 2.0
 - **見た物にだけ効く**：問い・選択肢・作った人・返す先・動かす事をまとめてハッシュにします。後から 1 文字でも変われば前の答えは無効です
 - **1 回だけ**：1 枚に答えは 1 つ。イエスで動かす事は、動かす前に「使った」を書くので、2 回は動きません
 - **自分の端末だけ**：Tailscale などの手前で、決めた人・決めた端末からだけ答えられます。秘密のキーでも使えます
-- **期限と片付け**：期限が過ぎたら「期限切れ」として返します。同じ topic で聞き直すと古いカードは閉じます
+- **期限と片付け**：期限が過ぎたら「期限切れ」として返します。同じ topic で聞き直すと古いカードは閉じ、取り消し待ちのイエスも消えます
+- **答えを失くさない**：答えと期限切れは先に SQLite に積んでから届けます。届けるのは「最低 1 回」なので、受け手は `event` の値で重複を除いてください
+- **動かすコマンドもカードの中身**：設定でコマンドを変えると、前のカードのイエスでは新しいコマンドは動きません
 - **軽い**：Python の標準ライブラリと SQLite と HTML 1 枚だけです。Node や外部サービスは使いません
 
 ### 使い方

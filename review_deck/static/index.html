@@ -68,15 +68,15 @@ const JA = (navigator.language || '').startsWith('ja');
 const T = JA ? {
   title: '確認', demo: '見本です。押しても何も起きません。', left: (n) => `あと ${n} 件`, empty: '今は確認する物はありません 🎉',
   from: (s) => `${s}から`, due: '期限', send: '送る物', min: (n) => `あと ${n} 分`, hour: (n) => `あと ${n} 時間`, day: (n) => `あと ${n} 日`,
-  no: 'ノー', yes: 'イエス', yesSend: 'イエス（次に送る）', many: '当てはまる物を全部選んでください（いくつでも）', one: '1 つ選んでください',
+  no: 'ノー', yes: 'イエス', yesSend: 'イエス（次に送る）', many: '当てはまる物を全部選んでください（無ければ選ばずに「当てはまる物なし」）', one: '1 つ選んでください',
   note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: '送る', sendingIn: (n) => `あと ${n} 秒で送ります`, cancel: '取り消す',
-  answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
+  none: '当てはまる物なし', answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
 } : {
   title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
   from: (s) => `from ${s}`, due: 'due', send: 'sends', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
-  no: 'No', yes: 'Yes', yesSend: 'Yes (then send)', many: 'Choose all that apply', one: 'Choose one',
+  no: 'No', yes: 'Yes', yesSend: 'Yes (then send)', many: 'Choose all that apply (or none)', one: 'Choose one',
   note: 'Note (optional)', answer: 'Answer', sendBtn: 'Send', sendingIn: (n) => `Sending in ${n} s`, cancel: 'Undo',
-  answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
+  none: 'None of these', answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
 };
 document.getElementById('h1').textContent = T.title;
 document.documentElement.lang = JA ? 'ja' : 'en';
@@ -124,7 +124,7 @@ async function load() {
 }
 
 async function post(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body || {}) });
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Review-Deck': '1', ...authHeaders() }, body: JSON.stringify(body || {}) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || T.failed);
   return j;
@@ -169,7 +169,7 @@ function cardEl(c) {
     u.querySelector('button').onclick = async () => {
       try {
         if (DEMO) { clearInterval(s.timer); s.demoPending = null; s.pick = []; }
-        else { await post(`/api/cards/${c.id}/cancel`); s.pick = []; }
+        else { await post(`/api/cards/${c.id}/cancel`, { answer_id: c.pending.answer_id }); s.pick = []; }
       } catch (e) { alert(e.message); }
       load();
     };
@@ -204,7 +204,8 @@ function cardEl(c) {
   t.oninput = () => { s.note = t.value; };
   el.appendChild(t);
   const sending = c.send && s.pick[0] === 'yes';
-  const go = $(`<button class="btn go ${sending ? 'send' : ''}" ${s.pick.length ? '' : 'disabled'}>${sending ? T.sendBtn : T.answer}</button>`);
+  const noneOk = c.kind === 'many' && !s.pick.length;   // "many": answering with nothing picked means none apply
+  const go = $(`<button class="btn go ${sending ? 'send' : ''}" ${s.pick.length || noneOk ? '' : 'disabled'}>${sending ? T.sendBtn : noneOk ? T.none : T.answer}</button>`);
   go.onclick = async () => {
     go.disabled = true;
     try {
@@ -227,6 +228,7 @@ function cardEl(c) {
 
 function answerText(c, pick) {
   if (c.kind === 'yesno') return pick[0] === 'yes' ? T.yes : T.no;
+  if (!pick.length) return T.none;
   return pick.map((n) => `${n}. ${c.options[n - 1]}`).join(' / ');
 }
 

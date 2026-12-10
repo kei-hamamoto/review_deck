@@ -61,4 +61,4 @@ def load(path: str | Path | None = None) -> Config:
 def apply(cfg: Config) -> None:
     store.DATA = cfg.data_dir
     store.SEND_GRACE = cfg.send_grace_seconds
-    store.ACTION_TYPES = set(cfg.action_hooks)
+    store.ACTION_HOOKS = {k: store.command_digest(v) for k, v in cfg.action_hooks.items()}

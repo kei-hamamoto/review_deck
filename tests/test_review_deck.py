@@ -12,7 +12,7 @@ ACT = {'type': 'merge_pr', 'repo': 'o/r', 'number': 1, 'sha': 'abc'}
 @pytest.fixture
 def con(tmp_path, monkeypatch):
     monkeypatch.setattr(store, 'DATA', tmp_path)
-    monkeypatch.setattr(store, 'ACTION_TYPES', {'merge_pr'})
+    monkeypatch.setattr(store, 'ACTION_HOOKS', {'merge_pr': 'd1'})
     c = store.connect(tmp_path / 'k.db')
     yield c
     c.close()
@@ -75,11 +75,16 @@ def test_send_grace_cancel_and_finalize(con):
     con.execute('UPDATE cards SET due_at = ? WHERE id = ?', (t0 + 99999, cid))
     assert store.answer(con, cid, h, ['yes'], '', 'me', now=t0)['state'] == 'pending'
     assert store.finalize_due(con, now=t0 + 30) == []
-    store.cancel(con, cid, 'me', now=t0 + 30)
-    assert store.get(con, cid)['status'] == 'open'
-    store.answer(con, cid, h, ['yes'], '', 'me', now=t0 + 40)
+    aid = con.execute('SELECT id FROM answers').fetchone()[0]
     with pytest.raises(store.Refused):
-        store.cancel(con, cid, 'me', now=t0 + 40 + store.SEND_GRACE)
+        store.cancel(con, cid, aid + 99, 'me', now=t0 + 30)      # a stale screen cannot cancel another YES
+    store.cancel(con, cid, aid, 'me', now=t0 + 30)
+    assert store.get(con, cid)['status'] == 'open'
+    aid2 = store.answer(con, cid, h, ['yes'], '', 'me', now=t0 + 40)['answer_id']
+    with pytest.raises(store.Refused):
+        store.cancel(con, cid, aid, 'me', now=t0 + 41)
+    with pytest.raises(store.Refused):
+        store.cancel(con, cid, aid2, 'me', now=t0 + 40 + store.SEND_GRACE)
     assert store.finalize_due(con, now=t0 + 40 + store.SEND_GRACE) == [cid]
     assert store.get(con, cid)['status'] == 'answered'
 
@@ -96,6 +101,7 @@ def test_expire_and_tell_once(con):
     worker.deliver(con, sent.append)
     worker.deliver(con, sent.append)
     assert len(sent) == 1 and sent[0]['type'] == 'expired' and sent[0]['card']['reply_to'] == REPLY
+    assert sent[0]['event'] == f'expired:{cid}'
     with pytest.raises(store.Refused):
         store.answer(con, cid, store.get(con, cid)['hash'], [1], '', 'me')
 
@@ -220,3 +226,106 @@ def test_public_hides_reply_and_action(con):
     out = server.public(store.get(con, cid))
     assert 'reply_to' not in out and 'action' not in out and out['hash']
 
+
+
+def test_many_may_be_none(con):
+    m = mk(con, kind='many')
+    store.answer(con, m, store.get(con, m)['hash'], [], '', 'me')
+    sent = []
+    worker.deliver(con, sent.append)
+    assert sent[0]['answer_text'] == 'none of these'
+    o = mk(con)
+    with pytest.raises(store.Refused):
+        store.answer(con, o, store.get(con, o)['hash'], [], '', 'me')
+
+
+def test_reask_drops_pending_send_yes(con):
+    a = mk(con, kind='yesno', options=[], send=True, topic='mail', action=ACT)
+    store.answer(con, a, store.get(con, a)['hash'], ['yes'], '', 'me')
+    mk(con, kind='yesno', options=[], send=True, topic='mail', action=ACT, question='changed')
+    assert store.finalize_due(con, now=time.time() + 999) == []
+    ran = []
+    worker.deliver(con, lambda p: None, {'merge_pr': lambda p: ran.append(1) or 'x'})
+    assert ran == [] and store.get(con, a)['status'] == 'closed'
+
+
+def test_pending_send_still_shown_after_due(con):
+    cid = mk(con, kind='yesno', options=[], send=True)
+    store.answer(con, cid, store.get(con, cid)['hash'], ['yes'], '', 'me')
+    shown = store.open_cards(con, now=store.get(con, cid)['due_at'] + 1)
+    assert [c['id'] for c in shown] == [cid] and shown[0]['pending']
+    assert store.expire_due(con, now=store.get(con, cid)['due_at'] + 1) == []
+
+
+def test_reask_identical_extends_due_and_expired_is_reported(con):
+    a = mk(con, topic='t', due_hours=1)
+    due = store.get(con, a)['due_at']
+    assert mk(con, topic='t', due_hours=5) == a and store.get(con, a)['due_at'] > due
+    b = mk(con, topic='u', due_hours=0.05)
+    store.create(con, {'kind': 'one', 'question': 'new', 'options': ['A', 'B'], 'created_by': 'agent', 'topic': 'u'},
+                 now=time.time() + 999)
+    assert store.get(con, b)['status'] == 'expired'
+    sent = []
+    worker.deliver(con, sent.append)
+    assert [p['type'] for p in sent] == ['expired']
+
+
+def test_changed_action_command_does_not_run(con, monkeypatch):
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')
+    monkeypatch.setattr(store, 'ACTION_HOOKS', {'merge_pr': 'd2'})      # config changed after the card was made
+    ran, sent = [], []
+    worker.deliver(con, sent.append, {'merge_pr': lambda p: ran.append(1) or 'x'})
+    assert ran == [] and sent[0]['action_result'].startswith('not run')
+    assert store.get(con, y)['action']['hook'] == 'd1'
+
+
+def test_events_survive_a_crash_before_delivery(con):
+    cid = mk(con)
+    store.answer(con, cid, store.get(con, cid)['hash'], [1], '', 'me')
+    worker.run_actions(con)                       # queued, then "crash" before delivering
+    sent = []
+    worker.deliver(con, sent.append)
+    worker.deliver(con, sent.append)
+    assert len(sent) == 1 and sent[0]['event'].startswith('answer:')
+
+
+def test_ingest_same_request_id_same_card(con, tmp_path):
+    req = {'kind': 'one', 'question': 'q', 'options': ['1', '2'], 'created_by': 'bot'}
+    assert store.create(con, req, req_id='r1') == store.create(con, req, req_id='r1')
+    inbox = tmp_path / 'inbox'
+    inbox.mkdir()
+    (inbox / '000.json').mkdir()                  # a directory must not stop the others
+    (inbox / 'r1.json').write_text(json.dumps(req), encoding='utf-8')
+    assert worker.ingest(con, inbox) == 1
+    assert json.loads((tmp_path / 'made' / 'r1.json').read_text())['card'] == 'K-0001'
+    assert con.execute('SELECT COUNT(*) FROM cards').fetchone()[0] == 1
+
+
+def test_post_needs_page_header(tmp_path, monkeypatch):
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    monkeypatch.setattr(store, 'DATA', tmp_path)
+    monkeypatch.setattr(server, 'CFG', config.Config(auth_mode='token', tokens={'k-123': 'p'}))
+    con = store.connect()
+    cid = store.create(con, {'kind': 'one', 'question': 'q', 'options': ['a', 'b'], 'created_by': 'x'})
+    h = store.get(con, cid)['hash']
+    con.close()
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f'http://127.0.0.1:{srv.server_address[1]}/api/cards/{cid}/answer'
+
+    def post(headers):
+        req = urllib.request.Request(url, method='POST', data=json.dumps({'hash': h, 'pick': [1]}).encode(),
+                                     headers={'Authorization': 'Bearer k-123', **headers})
+        try:
+            return urllib.request.urlopen(req, timeout=5).status
+        except urllib.error.HTTPError as e:
+            return e.code
+    try:
+        assert post({'Content-Type': 'text/plain'}) == 403                         # what a cross-site form can send
+        assert post({'Content-Type': 'application/json'}) == 403
+        assert post({'Content-Type': 'application/json', 'X-Review-Deck': '1'}) == 200
+    finally:
+        srv.shutdown()

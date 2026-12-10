@@ -6,7 +6,8 @@ Guarantees
   the answer is refused.
 - Once only: one answer per card, and an action runs at most once per answer (UNIQUE row claimed before running).
 - "send" cards: after YES you have `send_grace` seconds to cancel; only then the answer becomes final.
-- Cards expire at their due time. Re-asking the same topic closes the older open card.
+- Cards expire at their due time. Re-asking the same topic closes the older open card (and drops its pending YES).
+- Every answer and expiry is queued in the database first, then delivered (at least once; use the "event" key to de-duplicate).
 """
 from __future__ import annotations
 
@@ -20,16 +21,16 @@ from typing import Any
 
 DATA = Path(os.environ.get('REVIEW_DECK_DATA', 'data')).resolve()
 SEND_GRACE = 60          # seconds a "send" YES can still be cancelled
-ACTION_TYPES: set[str] = set()   # filled from config (hooks.actions)
+ACTION_HOOKS: dict[str, str] = {}   # action type -> digest of its configured command (filled from config)
 KINDS = ('yesno', 'one', 'many')
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cards (
-  id TEXT PRIMARY KEY, seq INTEGER UNIQUE, kind TEXT NOT NULL, question TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
-  lines_json TEXT NOT NULL DEFAULT '[]', options_json TEXT NOT NULL DEFAULT '[]', send INTEGER NOT NULL DEFAULT 0,
-  created_by TEXT NOT NULL, reply_json TEXT NOT NULL, action_json TEXT NOT NULL DEFAULT 'null', topic TEXT NOT NULL DEFAULT '',
-  hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', due_at REAL NOT NULL, created_at REAL NOT NULL, closed_at REAL,
-  told INTEGER NOT NULL DEFAULT 0
+  id TEXT PRIMARY KEY, seq INTEGER UNIQUE, req_id TEXT UNIQUE, kind TEXT NOT NULL, question TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '', lines_json TEXT NOT NULL DEFAULT '[]', options_json TEXT NOT NULL DEFAULT '[]',
+  send INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL, reply_json TEXT NOT NULL, action_json TEXT NOT NULL DEFAULT 'null',
+  topic TEXT NOT NULL DEFAULT '', hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', due_at REAL NOT NULL,
+  created_at REAL NOT NULL, closed_at REAL
 );
 CREATE TABLE IF NOT EXISTS answers (
   id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL UNIQUE REFERENCES cards(id), hash TEXT NOT NULL,
@@ -42,8 +43,9 @@ CREATE TABLE IF NOT EXISTS cancelled (
 CREATE TABLE IF NOT EXISTS actions (
   answer_id INTEGER PRIMARY KEY REFERENCES answers(id), card_id TEXT NOT NULL, started_at REAL NOT NULL, result TEXT
 );
-CREATE TABLE IF NOT EXISTS deliveries (
-  key TEXT PRIMARY KEY, at REAL NOT NULL, result TEXT
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, payload_json TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'queued', at REAL NOT NULL, result TEXT
 );
 """
 
@@ -61,6 +63,24 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     con.execute('PRAGMA foreign_keys=ON')
     con.executescript(SCHEMA)
     return con
+
+
+class _tx:
+    """BEGIN IMMEDIATE ... COMMIT/ROLLBACK. `now` is taken after the write lock is held."""
+    def __init__(self, con, now: float | None):
+        self.con, self.given = con, now
+
+    def __enter__(self) -> float:
+        self.con.execute('BEGIN IMMEDIATE')
+        return self.given if self.given is not None else time.time()
+
+    def __exit__(self, et, ev, tb):
+        self.con.execute('ROLLBACK' if et else 'COMMIT')
+        return False
+
+
+def command_digest(cmd: list[str]) -> str:
+    return hashlib.sha256(json.dumps(cmd, ensure_ascii=False).encode('utf-8')).hexdigest()[:16]
 
 
 def card_hash(c: dict[str, Any]) -> str:
@@ -98,41 +118,16 @@ def validate(c: dict[str, Any]) -> dict[str, Any]:
     if not (0.05 <= due_h <= 24 * 14):
         raise ValueError('due_hours must be 0.05-336')
     action = c.get('action')
-    if action is not None and not (isinstance(action, dict) and action.get('type') in ACTION_TYPES
-                                   and len(json.dumps(action)) <= 2000):
-        raise ValueError(f'action.type must be one of the configured actions {sorted(ACTION_TYPES)}')
+    if action is not None:
+        if not (isinstance(action, dict) and action.get('type') in ACTION_HOOKS and len(json.dumps(action)) <= 2000):
+            raise ValueError(f'action.type must be one of the configured actions {sorted(ACTION_HOOKS)}')
+        if kind != 'yesno':
+            raise ValueError('action is only for yesno cards')
+        # the command that will run is part of the card: if the config changes, the old YES does not run the new command
+        action = {**action, 'hook': ACTION_HOOKS[action['type']]}
     return {'kind': kind, 'question': q, 'detail': str(c.get('detail') or '').strip()[:600], 'lines': lines, 'options': options,
             'send': send, 'created_by': by, 'reply_to': reply_to,
             'action': action, 'topic': str(c.get('topic') or '').strip()[:120], 'due_hours': due_h}
-
-
-def create(con: sqlite3.Connection, req: dict[str, Any], now: float | None = None) -> str:
-    """Create a card. An open card with the same creator and topic is closed (re-ask). Returns the card id."""
-    c = validate(req)
-    now = now or time.time()
-    h = card_hash(c)
-    con.execute('BEGIN IMMEDIATE')
-    try:
-        if c['topic']:
-            same = con.execute("SELECT id, hash FROM cards WHERE created_by = ? AND topic = ? AND status = 'open'",
-                               (c['created_by'], c['topic'])).fetchall()
-            if any(r['hash'] == h for r in same):          # identical re-submit: keep the existing card
-                con.execute('COMMIT')
-                return next(r['id'] for r in same if r['hash'] == h)
-            for r in same:
-                con.execute("UPDATE cards SET status = 'closed', closed_at = ? WHERE id = ? AND status = 'open'", (now, r['id']))
-        seq = (con.execute('SELECT COALESCE(MAX(seq), 0) + 1 FROM cards').fetchone()[0])
-        cid = f'K-{seq:04d}'
-        con.execute("""INSERT INTO cards (id, seq, kind, question, detail, lines_json, options_json, send, created_by, reply_json,
-                       action_json, topic, hash, due_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (cid, seq, c['kind'], c['question'], c['detail'], json.dumps(c['lines'], ensure_ascii=False),
-                     json.dumps(c['options'], ensure_ascii=False), int(c['send']), c['created_by'], json.dumps(c['reply_to'], ensure_ascii=False),
-                     json.dumps(c['action'], ensure_ascii=False), c['topic'], h, now + c['due_hours'] * 3600, now))
-        con.execute('COMMIT')
-        return cid
-    except Exception:
-        con.execute('ROLLBACK')
-        raise
 
 
 def row_to_card(r: sqlite3.Row) -> dict[str, Any]:
@@ -142,21 +137,74 @@ def row_to_card(r: sqlite3.Row) -> dict[str, Any]:
             'status': r['status'], 'due_at': r['due_at'], 'created_at': r['created_at']}
 
 
+def _event(con, key: str, payload: dict, now: float) -> None:
+    con.execute('INSERT OR IGNORE INTO events (key, payload_json, at) VALUES (?,?,?)',
+                (key, json.dumps({'event': key, **payload}, ensure_ascii=False), now))
+
+
+def _expire(con, row: sqlite3.Row, now: float) -> None:
+    con.execute("UPDATE cards SET status = 'expired', closed_at = ? WHERE id = ?", (now, row['id']))
+    card = row_to_card(row)
+    card['status'] = 'expired'
+    _event(con, f'expired:{row["id"]}', {'type': 'expired', 'card': card}, now)
+
+
+def _drop_pending(con, cid: str, by: str, now: float) -> None:
+    a = con.execute("SELECT * FROM answers WHERE card_id = ? AND state = 'pending'", (cid,)).fetchone()
+    if a:
+        con.execute('INSERT INTO cancelled (card_id, hash, pick_json, by, at) VALUES (?,?,?,?,?)', (cid, a['hash'], a['pick_json'], by, now))
+        con.execute('DELETE FROM answers WHERE id = ?', (a['id'],))
+
+
+def create(con: sqlite3.Connection, req: dict[str, Any], now: float | None = None, req_id: str | None = None) -> str:
+    """Create a card. An open card with the same creator and topic is closed (re-ask). Returns the card id.
+    The same req_id always returns the same card (safe to retry)."""
+    c = validate(req)
+    h = card_hash(c)
+    with _tx(con, now) as now:
+        if req_id:
+            got = con.execute('SELECT id FROM cards WHERE req_id = ?', (req_id,)).fetchone()
+            if got:
+                return got['id']
+        due = now + c['due_hours'] * 3600
+        if c['topic']:
+            same = con.execute("SELECT * FROM cards WHERE created_by = ? AND topic = ? AND status = 'open'",
+                               (c['created_by'], c['topic'])).fetchall()
+            for r in same:
+                answered = con.execute('SELECT 1 FROM answers WHERE card_id = ?', (r['id'],)).fetchone()
+                if r['due_at'] <= now and not answered:
+                    _expire(con, r, now)                       # it ran out before the re-ask: report that first
+                elif r['hash'] == h:
+                    con.execute('UPDATE cards SET due_at = MAX(due_at, ?) WHERE id = ?', (due, r['id']))
+                    return r['id']                            # identical re-submit: keep the card, extend its due time
+            for r in same:
+                _drop_pending(con, r['id'], 're-asked', now)   # a pending "send" YES on the old card must never run
+                con.execute("UPDATE cards SET status = 'closed', closed_at = ? WHERE id = ? AND status = 'open'", (now, r['id']))
+        seq = con.execute('SELECT COALESCE(MAX(seq), 0) + 1 FROM cards').fetchone()[0]
+        cid = f'K-{seq:04d}'
+        con.execute("""INSERT INTO cards (id, seq, req_id, kind, question, detail, lines_json, options_json, send, created_by,
+                       reply_json, action_json, topic, hash, due_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (cid, seq, req_id, c['kind'], c['question'], c['detail'], json.dumps(c['lines'], ensure_ascii=False),
+                     json.dumps(c['options'], ensure_ascii=False), int(c['send']), c['created_by'],
+                     json.dumps(c['reply_to'], ensure_ascii=False), json.dumps(c['action'], ensure_ascii=False), c['topic'], h, due, now))
+        return cid
+
+
 def get(con, cid: str) -> dict[str, Any] | None:
     r = con.execute('SELECT * FROM cards WHERE id = ?', (cid,)).fetchone()
     return row_to_card(r) if r else None
 
 
 def open_cards(con, now: float | None = None) -> list[dict[str, Any]]:
-    """Cards to show: open (not yet due) cards, and "send" answers still inside the cancel window."""
-    now = now or time.time()
+    """Cards to show: unanswered cards not yet due, and pending "send" answers until they become final."""
+    now = now if now is not None else time.time()
     out = []
-    for r in con.execute("SELECT * FROM cards WHERE status = 'open' AND due_at > ? ORDER BY seq", (now,)):
+    for r in con.execute("SELECT * FROM cards WHERE status = 'open' ORDER BY seq"):
         c = row_to_card(r)
         a = con.execute('SELECT * FROM answers WHERE card_id = ?', (c['id'],)).fetchone()
-        if a is None:
+        if a is None and c['due_at'] > now:
             out.append(c)
-        elif a['state'] == 'pending':
+        elif a is not None and a['state'] == 'pending':
             c['pending'] = {'answer_id': a['id'], 'left': max(0, int(a['final_at'] - now)), 'pick': json.loads(a['pick_json'])}
             out.append(c)
     return out
@@ -167,21 +215,21 @@ def _check_pick(c: dict[str, Any], pick: Any) -> list:
         if pick not in (['yes'], ['no']):
             raise Refused('Choose yes or no')
         return pick
-    if not isinstance(pick, list) or not pick or any(not isinstance(n, int) or isinstance(n, bool) for n in pick):
+    if not isinstance(pick, list) or any(not isinstance(n, int) or isinstance(n, bool) for n in pick):
         raise Refused('Choose an option')
+    if not pick and c['kind'] == 'one':
+        raise Refused('Choose exactly one')
     n_opt = len(c['options'])
     if len(set(pick)) != len(pick) or any(not 1 <= n <= n_opt for n in pick):
         raise Refused('No such option')
     if c['kind'] == 'one' and len(pick) != 1:
         raise Refused('Choose exactly one')
-    return sorted(pick)
+    return sorted(pick)                                   # "many" may be empty: none of them apply
 
 
 def answer(con, cid: str, seen_hash: str, pick: Any, note: str, by: str, now: float | None = None) -> dict[str, Any]:
     """Accept an answer, only if the card the phone saw (seen_hash) is the current card, and only once."""
-    now = now or time.time()
-    con.execute('BEGIN IMMEDIATE')
-    try:
+    with _tx(con, now) as now:
         r = con.execute('SELECT * FROM cards WHERE id = ?', (cid,)).fetchone()
         if r is None:
             raise Refused('No such card')
@@ -202,59 +250,37 @@ def answer(con, cid: str, seen_hash: str, pick: Any, note: str, by: str, now: fl
                           (cid, c['hash'], json.dumps(p), str(note or '')[:500], by, now, state, final_at))
         if not sending:
             con.execute("UPDATE cards SET status = 'answered', closed_at = ? WHERE id = ?", (now, cid))
-        con.execute('COMMIT')
         return {'answer_id': cur.lastrowid, 'state': state, 'left': SEND_GRACE if sending else 0}
-    except Exception:
-        con.execute('ROLLBACK')
-        raise
 
 
-def cancel(con, cid: str, by: str, now: float | None = None) -> None:
-    """Cancel a "send" YES inside the grace window. The card goes back to open."""
-    now = now or time.time()
-    con.execute('BEGIN IMMEDIATE')
-    try:
+def cancel(con, cid: str, answer_id: int, by: str, now: float | None = None) -> None:
+    """Cancel a "send" YES inside the grace window. Only the answer the phone showed (answer_id). The card goes back to open."""
+    with _tx(con, now) as now:
         a = con.execute('SELECT * FROM answers WHERE card_id = ?', (cid,)).fetchone()
-        if a is None or a['state'] != 'pending' or a['final_at'] <= now:
+        if a is None or a['id'] != answer_id or a['state'] != 'pending' or a['final_at'] <= now:
             raise Refused('Nothing to cancel, or the cancel window has passed')
-        con.execute('INSERT INTO cancelled (card_id, hash, pick_json, by, at) VALUES (?,?,?,?,?)', (cid, a['hash'], a['pick_json'], by, now))
-        con.execute('DELETE FROM answers WHERE id = ?', (a['id'],))
-        con.execute('COMMIT')
-    except Exception:
-        con.execute('ROLLBACK')
-        raise
+        _drop_pending(con, cid, by, now)
 
 
 def finalize_due(con, now: float | None = None) -> list[str]:
-    """Make "send" answers final once their cancel window has passed."""
-    now = now or time.time()
-    con.execute('BEGIN IMMEDIATE')
-    try:
-        rows = con.execute("SELECT id, card_id FROM answers WHERE state = 'pending' AND final_at <= ?", (now,)).fetchall()
+    """Make "send" answers final once their cancel window has passed (only while the card is still open)."""
+    with _tx(con, now) as now:
+        rows = con.execute("""SELECT a.id, a.card_id FROM answers a JOIN cards c ON c.id = a.card_id
+                              WHERE a.state = 'pending' AND a.final_at <= ? AND c.status = 'open'""", (now,)).fetchall()
         for r in rows:
             con.execute("UPDATE answers SET state = 'final' WHERE id = ?", (r['id'],))
             con.execute("UPDATE cards SET status = 'answered', closed_at = ? WHERE id = ?", (now, r['card_id']))
-        con.execute('COMMIT')
         return [r['card_id'] for r in rows]
-    except Exception:
-        con.execute('ROLLBACK')
-        raise
 
 
 def expire_due(con, now: float | None = None) -> list[str]:
-    """Mark unanswered cards past their due time as expired."""
-    now = now or time.time()
-    con.execute('BEGIN IMMEDIATE')
-    try:
-        rows = con.execute("""SELECT id FROM cards WHERE status = 'open' AND due_at <= ?
+    """Mark unanswered cards past their due time as expired, and queue the notice in the same transaction."""
+    with _tx(con, now) as now:
+        rows = con.execute("""SELECT * FROM cards WHERE status = 'open' AND due_at <= ?
                               AND id NOT IN (SELECT card_id FROM answers)""", (now,)).fetchall()
         for r in rows:
-            con.execute("UPDATE cards SET status = 'expired', closed_at = ? WHERE id = ?", (now, r['id']))
-        con.execute('COMMIT')
+            _expire(con, r, now)
         return [r['id'] for r in rows]
-    except Exception:
-        con.execute('ROLLBACK')
-        raise
 
 
 def claim_action(con, answer_id: int, card_id: str, now: float | None = None) -> bool:
@@ -270,9 +296,13 @@ def finish_action(con, answer_id: int, result: str) -> None:
     con.execute('UPDATE actions SET result = ? WHERE answer_id = ?', (result[:500], answer_id))
 
 
-def claim_delivery(con, key: str, now: float | None = None) -> bool:
-    try:
-        con.execute('INSERT INTO deliveries (key, at) VALUES (?,?)', (key, now or time.time()))
-        return True
-    except sqlite3.IntegrityError:
-        return False
+def queue_answer(con, key: str, payload: dict, now: float | None = None) -> None:
+    _event(con, key, payload, now or time.time())
+
+
+def queued(con) -> list[sqlite3.Row]:
+    return con.execute("SELECT * FROM events WHERE state = 'queued' ORDER BY id").fetchall()
+
+
+def mark_event(con, eid: int, state: str, result: str) -> None:
+    con.execute('UPDATE events SET state = ?, result = ? WHERE id = ?', (state, result[:300], eid))

@@ -98,6 +98,10 @@ class Handler(BaseHTTPRequestHandler):
         if not who:
             worker.log(f'refused {self.path}')
             return self._json(401 if CFG.auth_mode == 'token' else 403, {'error': 'not allowed from this device', 'auth': CFG.auth_mode})
+        # Only our own page can post: it sends a custom header and JSON. A browser will not send either cross-site
+        # without a CORS preflight, which this server never approves.
+        if self.headers.get('X-Review-Deck') != '1' or not (self.headers.get('Content-Type') or '').startswith('application/json'):
+            return self._json(403, {'error': 'bad request origin'})
         if 'chunked' in (self.headers.get('Transfer-Encoding') or '').lower():
             return self._json(411, {'error': 'length required'})
         try:
@@ -117,8 +121,11 @@ class Handler(BaseHTTPRequestHandler):
                 record({'card': cid, 'hash': body.get('hash'), 'pick': body.get('pick'), 'note': str(body.get('note') or '')[:500],
                         'by': who, 'step': 'answer', 'state': res['state']})
                 return self._json(200, res)
-            store.cancel(con, cid, who)
-            record({'card': cid, 'by': who, 'step': 'cancel'})
+            aid = body.get('answer_id')
+            if not isinstance(aid, int) or isinstance(aid, bool):
+                return self._json(400, {'error': 'answer_id required'})
+            store.cancel(con, cid, aid, who)
+            record({'card': cid, 'answer_id': aid, 'by': who, 'step': 'cancel'})
             return self._json(200, {'ok': True})
         except store.Refused as e:
             return self._json(409, {'error': str(e)})

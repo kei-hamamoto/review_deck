@@ -3,16 +3,20 @@ run an answer's action once, and deliver the answer to whoever asked.
 
 - Card requests are JSON files dropped in <data>/inbox/<id>.json (any program, any language, a local LLM agent...).
   The result is written to <data>/made/<id>.json as {"card": "K-0012"} or {"error": "..."}.
-- Every answer is appended to <data>/outbox.jsonl. If hooks.deliver is set, it is also run once per answer
-  with the answer as JSON on stdin (post it to Discord, Slack, a file, back to your agent...).
-- An action (hooks.actions.<type>) runs at most once per YES, before delivery. Its stdout becomes "result".
+- Every answer and expiry is queued in the database, then appended to <data>/outbox.jsonl and, if hooks.deliver is set,
+  handed to that command as JSON on stdin (post it to Discord, Slack, a file, back to your agent...).
+  Delivery is at least once: after a crash an event may be sent again. De-duplicate on payload["event"].
+- An action (hooks.actions.<type>) runs at most once per YES, before delivery, and only if its command is the one
+  configured when the card was created. Its stdout becomes "action_result".
 - Answer text and notes are data. Whoever reads them must not treat them as instructions.
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -39,6 +43,14 @@ def command_hook(cmd: list[str], timeout: int = 600) -> Hook:
     return run
 
 
+def _write_atomic(path: Path, data: str) -> None:
+    """Write via a fresh temp file and rename: never follows a link planted at `path`, never leaves half a file."""
+    tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+    with open(tmp, 'x', encoding='utf-8') as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
 def ingest(con, inbox: Path | None = None) -> int:
     inbox = inbox or store.DATA / 'inbox'
     made_dir, bad_dir = inbox.parent / 'made', inbox.parent / 'bad'
@@ -48,13 +60,21 @@ def ingest(con, inbox: Path | None = None) -> int:
     for f in sorted(inbox.glob('*.json')):
         rid = f.stem
         try:
-            cid = store.create(con, json.loads(f.read_text(encoding='utf-8')))
-            (made_dir / f'{rid}.json').write_text(json.dumps({'card': cid}), encoding='utf-8')
+            if f.is_symlink() or not f.is_file():
+                raise ValueError('not a regular file')
+            req = json.loads(f.read_text(encoding='utf-8'))
+            if not isinstance(req, dict):
+                raise ValueError('request must be a JSON object')
+            cid = store.create(con, req, req_id=rid)       # same request id -> same card, even after a crash
+            _write_atomic(made_dir / f'{rid}.json', json.dumps({'card': cid}))
             f.unlink()
             n += 1
-        except (ValueError, KeyError, TypeError, AttributeError) as e:
-            (made_dir / f'{rid}.json').write_text(json.dumps({'error': str(e)[:300]}, ensure_ascii=False), encoding='utf-8')
-            f.replace(bad_dir / f.name)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as e:
+            try:
+                _write_atomic(made_dir / f'{rid}.json', json.dumps({'error': str(e)[:300]}, ensure_ascii=False))
+                os.replace(f, bad_dir / f'{rid}.{uuid.uuid4().hex[:6]}.json')
+            except OSError as e2:
+                log(f'cannot move bad request {rid}: {e2}')
             log(f'rejected request {rid}: {e}')
     return n
 
@@ -62,46 +82,26 @@ def ingest(con, inbox: Path | None = None) -> int:
 def answer_text(card: dict[str, Any], pick: list) -> str:
     if card['kind'] == 'yesno':
         return 'yes' if pick == ['yes'] else 'no'
+    if not pick:
+        return 'none of these'
     return ' / '.join(f'{n}. {card["options"][n - 1]}' for n in pick)
 
 
-def _outbox(payload: dict) -> None:
-    with open(store.DATA / 'outbox.jsonl', 'a', encoding='utf-8') as f:
-        f.write(json.dumps(payload, ensure_ascii=False) + '\n')
-
-
-def _deliver_one(con, key: str, payload: dict, deliver: Hook | None) -> None:
-    if not store.claim_delivery(con, key):     # once per answer, even if the hook fails
-        return
-    _outbox(payload)
-    if deliver is None:
-        con.execute('UPDATE deliveries SET result = ? WHERE key = ?', ('outbox', key))
-        return
-    try:
-        deliver(payload)
-        con.execute('UPDATE deliveries SET result = ? WHERE key = ?', ('ok', key))
-    except Exception as e:
-        con.execute('UPDATE deliveries SET result = ? WHERE key = ?', (f'failed {type(e).__name__}', key))
-        log(f'deliver failed {payload["card"]["id"]}: {type(e).__name__}: {e}')
-
-
-def deliver(con, deliver_hook: Hook | None = None, actions: dict[str, Hook] | None = None) -> int:
+def run_actions(con, actions: dict[str, Hook] | None = None) -> None:
+    """For each final answer not yet queued: run its action once (YES only), then queue the answer for delivery."""
     actions = actions or {}
-    n = 0
     rows = con.execute("""SELECT a.id AS aid, a.pick_json, a.note, a.by, a.at, a.hash AS ahash, c.* FROM answers a
-                          JOIN cards c ON c.id = a.card_id WHERE a.state = 'final' ORDER BY a.id""").fetchall()
+                          JOIN cards c ON c.id = a.card_id WHERE a.state = 'final'
+                          AND ('answer:' || a.id) NOT IN (SELECT key FROM events) ORDER BY a.id""").fetchall()
     for r in rows:
-        key = f'answer:{r["aid"]}'
-        if con.execute('SELECT 1 FROM deliveries WHERE key = ?', (key,)).fetchone():
-            continue
         card = store.row_to_card(r)
         pick = json.loads(r['pick_json'])
         result = None
         act = card['action']
         if act and pick == ['yes'] and r['ahash'] == card['hash']:
             hook = actions.get(act['type'])
-            if hook is None:
-                result = 'not run: no hook configured for this action'
+            if hook is None or act.get('hook') != store.ACTION_HOOKS.get(act['type']):
+                result = 'not run: the action command is missing or changed since the card was created'
             elif store.claim_action(con, r['aid'], card['id']):   # claimed before running: never twice
                 try:
                     result = hook({'card': card, 'answer': {'pick': pick, 'note': r['note'], 'by': r['by'], 'at': r['at']}})
@@ -111,18 +111,37 @@ def deliver(con, deliver_hook: Hook | None = None, actions: dict[str, Hook] | No
             else:
                 got = con.execute('SELECT result FROM actions WHERE answer_id = ?', (r['aid'],)).fetchone()
                 result = (got['result'] if got else None) or 'already run (see the log)'
-        _deliver_one(con, key, {
+        store.queue_answer(con, f'answer:{r["aid"]}', {
             'type': 'answer', 'card': card, 'pick': pick, 'answer_text': answer_text(card, pick), 'note': r['note'],
-            'by': r['by'], 'at': r['at'], 'action_result': result}, deliver_hook)
+            'by': r['by'], 'at': r['at'], 'action_result': result})
+
+
+def deliver(con, deliver_hook: Hook | None = None, actions: dict[str, Hook] | None = None) -> int:
+    """Run pending actions, then hand every queued event to outbox.jsonl and the deliver hook.
+    A crash before an event is marked done means it is sent again (at least once; de-duplicate on payload["event"])."""
+    run_actions(con, actions)
+    n = 0
+    for ev in store.queued(con):
+        payload = json.loads(ev['payload_json'])
+        with open(store.DATA / 'outbox.jsonl', 'a', encoding='utf-8') as f:
+            f.write(json.dumps(payload, ensure_ascii=False) + '\n')
+        if deliver_hook is None:
+            store.mark_event(con, ev['id'], 'done', 'outbox')
+        else:
+            try:
+                deliver_hook(payload)
+                store.mark_event(con, ev['id'], 'done', 'ok')
+            except Exception as e:                                 # not retried: see worker.log and the outbox
+                store.mark_event(con, ev['id'], 'failed', f'{type(e).__name__}: {e}')
+                log(f'deliver failed {payload["event"]}: {type(e).__name__}: {e}')
         n += 1
-    for r in con.execute("SELECT * FROM cards WHERE status = 'expired' AND told = 0").fetchall():
-        con.execute('UPDATE cards SET told = 1 WHERE id = ?', (r['id'],))
-        _deliver_one(con, f'expired:{r["id"]}', {'type': 'expired', 'card': store.row_to_card(r)}, deliver_hook)
     return n
 
 
 def tick(con, deliver_hook: Hook | None = None, actions: dict[str, Hook] | None = None) -> None:
-    ingest(con)
-    store.finalize_due(con)
-    store.expire_due(con)
-    deliver(con, deliver_hook, actions)
+    for step in (lambda: ingest(con), lambda: store.finalize_due(con), lambda: store.expire_due(con),
+                 lambda: deliver(con, deliver_hook, actions)):
+        try:
+            step()
+        except Exception as e:                                     # one failing step does not stop the others
+            log(f'worker step failed: {type(e).__name__}: {e}')
