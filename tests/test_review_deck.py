@@ -634,7 +634,13 @@ def test_images_folder_must_stay_inside_data(con, tmp_path):
         os.symlink(outside, tmp_path / 'images', target_is_directory=True)
     except OSError:
         pytest.skip('symlinks not allowed here')
-    with pytest.raises(ValueError, match='inside the data folder'):
+    with pytest.raises(ValueError, match='real folder'):
+        mk(con, kind='yesno', options=[], images=[{'file': 'a.png'}])
+    (tmp_path / 'images').unlink()
+    (tmp_path / 'other').mkdir()
+    (tmp_path / 'other' / 'a.png').write_bytes(PNG)
+    os.symlink(tmp_path / 'other', tmp_path / 'images', target_is_directory=True)   # a link inside the data folder too
+    with pytest.raises(ValueError, match='real folder'):
         mk(con, kind='yesno', options=[], images=[{'file': 'a.png'}])
 
 
@@ -706,10 +712,14 @@ def test_image_contents_must_match_the_name(con):
     put_image('fake.png', b'just text')
     put_image('jpeg.png', b'\xff\xd8\xff\xe0' + b'0' * 20 + b'\xff\xd9')
     put_image('head.png', b'\x89PNG\r\n\x1a\n' + b'0' * 32)       # signature only, no image inside
-    put_image('ok.webp', b'RIFF\x00\x00\x00\x00WEBPVP8 ')
+    body = b'WEBPVP8 ' + b'\x00' * 22
+    put_image('ok.webp', b'RIFF' + len(body).to_bytes(4, 'little') + body)
+    put_image('head.webp', b'RIFF\x00\x00\x00\x00WEBPVP8 ')          # header only
     for name in ('fake.png', 'jpeg.png', 'head.png'):
         with pytest.raises(ValueError, match='not a PNG'):
             mk(con, kind='yesno', options=[], images=[{'file': name}])
+    with pytest.raises(ValueError, match='not a PNG'):
+        mk(con, kind='yesno', options=[], images=[{'file': 'head.webp'}])
     cid = mk(con, kind='yesno', options=[], images=[{'file': 'ok.webp'}])
     assert store.image(store.get(con, cid), 1)[1] == 'image/webp'
 

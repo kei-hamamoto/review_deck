@@ -171,8 +171,8 @@ def _image_file(name: str) -> Path:
     if Path(name).suffix.lower() not in IMAGE_TYPES:
         raise ValueError(f'images: file must be one of {sorted(IMAGE_TYPES)}')
     root = image_dir()
-    if not root.is_relative_to(DATA.resolve()):          # the images folder itself must not lead out of the data folder
-        raise ValueError('images: the images folder must be inside the data folder')
+    if root != DATA.resolve() / 'images':                # the images folder itself must not be a link to somewhere else
+        raise ValueError('images: the images folder must be a real folder inside the data folder')
     p = (root / name).resolve()
     if not p.is_relative_to(root):
         raise ValueError('images: file must be inside the images folder')
@@ -185,7 +185,8 @@ def _sniff(data: bytes) -> str | None:
         return 'image/png'
     if data[:3] == b'\xff\xd8\xff' and data[-2:] == b'\xff\xd9':
         return 'image/jpeg'
-    if data[:4] == b'RIFF' and data[8:12] == b'WEBP' and data[12:16] in (b'VP8 ', b'VP8L', b'VP8X'):
+    if (data[:4] == b'RIFF' and data[8:12] == b'WEBP' and data[12:16] in (b'VP8 ', b'VP8L', b'VP8X') and len(data) >= 30
+            and int.from_bytes(data[4:8], 'little') + 8 == len(data)):      # the RIFF size covers the whole file
         return 'image/webp'
     return None
 
