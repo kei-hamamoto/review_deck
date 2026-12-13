@@ -173,8 +173,11 @@ const authHeaders = () => { const k = localStorage.getItem('review_deck_key'); r
 async function load() {
   if (DEMO) { cards = SAMPLE; render(); return; }
   try {
+    const t0 = now();
     const r = await fetch('/api/cards', { cache: 'no-store', headers: authHeaders() });
     const j = await r.json();
+    const lag = now() - t0;                        // count the round trip against the undo time: never show more than the server allows
+    for (const c of j.cards || []) if (c.pending) c.pending.left = Math.max(0, c.pending.left - lag);
     if (r.status === 401 && j.auth === 'token') {
       const k = prompt(T.key);
       if (k) { localStorage.setItem('review_deck_key', k.trim()); return load(); }
@@ -531,7 +534,10 @@ async function send(c, snap) {
     }
     const r = await post(`/api/cards/${c.id}/answer`, { hash, pick, note });
     if (r.state === 'final') { done[c.id] = { pick, note }; showFlash(`${T.answered}: ${answerText(c, pick)}`); }
-    else { showFlash(T.waiting(Math.round(r.left))); seenPending[r.answer_id] = short(c.question); front = front.filter((x) => x !== c.id); }
+    else {                                          // move it to the waiting row now, even if the next refresh fails
+      c.pending = { answer_id: r.answer_id, left: r.left, pick };
+      showFlash(T.waiting(Math.round(r.left))); seenPending[r.answer_id] = short(c.question); front = front.filter((x) => x !== c.id);
+    }
   } catch (e) { alert(e.message); s.pick = []; }
   await load();          // keep the lock until the screen shows the result
   s.busy = false;

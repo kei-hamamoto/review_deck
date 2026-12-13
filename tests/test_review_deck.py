@@ -764,3 +764,21 @@ def test_answer_is_refused_when_an_image_changed(con):
         store.answer(con, cid, c['hash'], ['yes'], '', 'me')
     p.write_bytes(PNG)                                   # put back exactly what was asked: answering works again
     assert store.answer(con, cid, c['hash'], ['yes'], '', 'me')['state'] == 'final'
+
+
+def test_undo_after_card_due_gives_time_to_reanswer(con):
+    t0 = 1000.0
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    con.execute('UPDATE cards SET due_at = ?', (t0 + 5,))
+    aid = store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me', now=t0)['answer_id']
+    store.cancel(con, y, aid, 'me', now=t0 + 20)                   # the card's own due time passed while waiting
+    assert [c['id'] for c in store.open_cards(con, now=t0 + 21)] == [y]
+
+
+def test_late_finalize_is_still_reported(con):
+    t0 = 1000.0
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    con.execute('UPDATE cards SET due_at = ?', (t0 + 99999,))
+    aid = store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me', now=t0)['answer_id']
+    store.finalize_due(con, now=t0 + 500)                         # the server was down: finalized long after the plan
+    assert store.recently_final(con, now=t0 + 510) == [aid]

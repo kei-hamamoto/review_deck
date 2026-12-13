@@ -28,6 +28,7 @@ ACTION_HOOKS: dict[str, str] = {}   # action type -> digest of its configured co
 KINDS = ('yesno', 'one', 'many')
 DELIVER_TRIES = 5
 ACTION_GRACE = 30       # a YES that runs an action can be undone this long (cards that only send keep SEND_GRACE)
+UNDO_REANSWER = 600     # after an undo, the card stays open at least this long so it can be answered again
 IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
 MAX_IMAGES = 12
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -378,8 +379,10 @@ def open_cards(con, now: float | None = None) -> list[dict[str, Any]]:
 def recently_final(con, now: float | None = None, within: float = 120) -> list[int]:
     """Answers that waited for their undo window and became final in the last `within` seconds (the phone says "done")."""
     now = now if now is not None else time.time()
+    # counted from when it really became final (the card's closed_at), not the planned time: a late finalize is still reported
     return [r[0] for r in con.execute(
-        "SELECT id FROM answers WHERE state = 'final' AND final_at > at AND final_at > ? AND final_at <= ?", (now - within, now))]
+        """SELECT a.id FROM answers a JOIN cards c ON c.id = a.card_id
+           WHERE a.state = 'final' AND a.final_at > a.at AND c.closed_at > ? AND c.closed_at <= ?""", (now - within, now))]
 
 
 def _check_pick(c: dict[str, Any], pick: Any) -> list:
@@ -440,6 +443,8 @@ def cancel(con, cid: str, answer_id: int, by: str, now: float | None = None) -> 
         if a is None or a['id'] != answer_id or a['state'] != 'pending' or a['final_at'] <= now:
             raise Refused('Nothing to cancel, or the cancel window has passed')
         _drop_pending(con, cid, by, now)
+        # the card comes back to be answered again: if its own due time ran out meanwhile, give it a little time
+        con.execute('UPDATE cards SET due_at = MAX(due_at, ?) WHERE id = ?', (now + UNDO_REANSWER, cid))
 
 
 def finalize_due(con, now: float | None = None) -> list[str]:
