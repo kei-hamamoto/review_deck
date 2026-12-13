@@ -109,7 +109,7 @@ const T = JA ? {
   swipeYN: '右へスワイプ＝イエス　左へスワイプ＝ノー', swipePick: '選んでから右へスワイプで決定　左へスワイプで後回し',
   views: { desktop: 'PC', phone: 'スマホ', '': '画像' }, sides: { before: '変更前', after: '変更後', '': '' },
   pendTitle: (n) => `確定待ち ${n}件`, pendSec: (n) => n > 0 ? `あと${n}秒` : '確定中', undoLate: '取り消しが間に合いませんでした。イエスはそのまま確定します',
-  cancelled: 'イエスを取り消しました。カードを戻しました', finalized: (q) => `確定しました：${q}`, waiting: (n) => `イエス：${n} 秒後に確定します（上の列から取り消せます）`,
+  cancelled: 'イエスを取り消しました。もう一度回答できます', finalized: (q) => `確定しました：${q}`, waiting: (n) => `イエス：${n} 秒後に確定します（画面上部のボタンで取り消せます）`,
   close: '閉じる', fit: '画面に合わせる', actual: '原寸', noImage: '画像を表示できません', changed: '画像が差し替えられたか削除されたため、このカードには回答できません。新しいカードが届いたら、そちらに回答してください',
 } : {
   title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
@@ -120,7 +120,7 @@ const T = JA ? {
   swipeYN: 'Swipe right = Yes, left = No', swipePick: 'Choose, then swipe right to answer. Swipe left to skip for now',
   views: { desktop: 'Desktop', phone: 'Phone', '': 'Images' }, sides: { before: 'Before', after: 'After', '': '' },
   pendTitle: (n) => `Waiting ${n}`, pendSec: (n) => n > 0 ? `${n}s` : 'finalizing', undoLate: 'Too late to undo. The Yes stays and becomes final',
-  cancelled: 'Yes undone. The card is back', finalized: (q) => `Done: ${q}`, waiting: (n) => `Yes: final in ${n} s (undo from the row at the top)`,
+  cancelled: 'Yes undone. You can answer again', finalized: (q) => `Done: ${q}`, waiting: (n) => `Yes: final in ${n} s (undo with the button at the top)`,
   close: 'Close', fit: 'Fit', actual: 'Actual size', noImage: 'Image not available', changed: 'An image was changed or removed. Wait for the card to be asked again',
 };
 document.getElementById('h1').textContent = T.title;
