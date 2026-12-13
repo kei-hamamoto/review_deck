@@ -421,7 +421,7 @@ def test_action_card_always_has_undo_window(con):
 
 
 def test_config_guards(tmp_path, monkeypatch):
-    for k in ('DATA', 'SEND_GRACE', 'ACTION_HOOKS'):
+    for k in ('DATA', 'SEND_GRACE', 'ACTION_GRACE', 'ACTION_HOOKS'):
         monkeypatch.setattr(store, k, getattr(store, k))   # load() changes these; put them back after
     def load(raw):
         (tmp_path / 'c.json').write_text(json.dumps(raw), encoding='utf-8')
@@ -430,6 +430,9 @@ def test_config_guards(tmp_path, monkeypatch):
         load({'host': '0.0.0.0', 'auth': {'users': ['me@example.com']}})
     with pytest.raises(ValueError):
         load({'send_grace_seconds': 0, 'auth': {'users': ['me@example.com']}})
+    with pytest.raises(ValueError):
+        load({'action_grace_seconds': 5, 'auth': {'users': ['me@example.com']}})
+    assert load({'action_grace_seconds': 45, 'auth': {'users': ['me@example.com']}}).action_grace_seconds == 45 and store.ACTION_GRACE == 45
     cfg = load({'auth': {'users': ['me@example.com']}, 'hooks': {'actions': {'a': [sys.executable, 'x.py']}}})
     assert cfg.hook_dir == tmp_path.resolve()
     d1 = store.ACTION_HOOKS['a']
@@ -440,16 +443,42 @@ def test_config_guards(tmp_path, monkeypatch):
     assert store.ACTION_HOOKS['a'] != d1               # same command from another folder is a different command
 
 
-def test_action_grace_at_least_60(con, monkeypatch):
-    monkeypatch.setattr(store, 'SEND_GRACE', 30)
+def test_action_grace_30_mail_keeps_60(con):
+    t0 = 1000.0
     y = mk(con, kind='yesno', options=[], action=ACT)
-    assert store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')['left'] == 60
     s = mk(con, kind='yesno', options=[], send=True, question='mail')
-    assert store.answer(con, s, store.get(con, s)['hash'], ['yes'], '', 'me')['left'] == 30
+    con.execute('UPDATE cards SET due_at = ?', (t0 + 99999,))
+    assert store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me', now=t0)['left'] == 30
+    assert store.answer(con, s, store.get(con, s)['hash'], ['yes'], '', 'me', now=t0)['left'] == 60
+    assert store.finalize_due(con, now=t0 + 29) == []
+    assert store.finalize_due(con, now=t0 + 30) == [y]           # the server's clock: nobody needs the page open
+    assert store.finalize_due(con, now=t0 + 59) == []
+    assert store.finalize_due(con, now=t0 + 60) == [s]
+
+
+def test_recently_final_lists_only_waited_answers(con):
+    t0 = 1000.0
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    n = mk(con, kind='yesno', options=[], question='plain')
+    con.execute('UPDATE cards SET due_at = ?', (t0 + 99999,))
+    ay = store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me', now=t0)['answer_id']
+    store.answer(con, n, store.get(con, n)['hash'], ['yes'], '', 'me', now=t0)
+    assert store.recently_final(con, now=t0 + 10) == []
+    store.finalize_due(con, now=t0 + 31)
+    assert store.recently_final(con, now=t0 + 31) == [ay]          # "done" for the Yes that waited, not for the plain answer
+    assert store.recently_final(con, now=t0 + 30 + 121) == []
+
+
+def test_api_cards_reports_final(con, monkeypatch):
+    y = mk(con, kind='yesno', options=[], action=ACT)
+    aid = store.answer(con, y, store.get(con, y)['hash'], ['yes'], '', 'me')['answer_id']
+    assert store.open_cards(con)[0]['pending']['answer_id'] == aid
+    store.finalize_due(con, now=time.time() + store.ACTION_GRACE)
+    assert store.open_cards(con) == [] and store.recently_final(con, now=time.time() + store.ACTION_GRACE) == [aid]
 
 
 def test_hook_must_be_list_of_strings(tmp_path, monkeypatch):
-    for k in ('DATA', 'SEND_GRACE', 'ACTION_HOOKS'):
+    for k in ('DATA', 'SEND_GRACE', 'ACTION_GRACE', 'ACTION_HOOKS'):
         monkeypatch.setattr(store, k, getattr(store, k))
     (tmp_path / 'c.json').write_text(json.dumps({'auth': {'users': ['u']}, 'hooks': {'actions': {'a': 'py'}}}), encoding='utf-8')
     with pytest.raises(ValueError):
@@ -465,7 +494,7 @@ def test_busy_inbox_blocks_finalize(con, monkeypatch):
 
 
 def test_hook_program_pinned_and_missing_refused(tmp_path, monkeypatch):
-    for k in ('DATA', 'SEND_GRACE', 'ACTION_HOOKS'):
+    for k in ('DATA', 'SEND_GRACE', 'ACTION_GRACE', 'ACTION_HOOKS'):
         monkeypatch.setattr(store, k, getattr(store, k))
     (tmp_path / 'c.json').write_text(json.dumps({'auth': {'users': ['u']}, 'hooks': {'actions': {'a': ['no-such-program-xyz']}}}),
                                      encoding='utf-8')
@@ -494,7 +523,7 @@ def test_public_shows_action_type(con):
 
 
 def test_users_must_be_a_list(tmp_path, monkeypatch):
-    for k in ('DATA', 'SEND_GRACE', 'ACTION_HOOKS'):
+    for k in ('DATA', 'SEND_GRACE', 'ACTION_GRACE', 'ACTION_HOOKS'):
         monkeypatch.setattr(store, k, getattr(store, k))
     (tmp_path / 'c.json').write_text(json.dumps({'auth': {'users': 'alice'}}), encoding='utf-8')
     with pytest.raises(ValueError):

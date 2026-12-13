@@ -6,6 +6,7 @@ Guarantees
   the answer is refused.
 - Once only: one answer per card, and an action runs at most once per answer (UNIQUE row claimed before running).
 - "send" cards: after YES you have `send_grace` seconds to cancel; only then the answer becomes final.
+  A YES that runs an action has `action_grace` seconds instead. The server's clock decides, not the phone.
 - Cards expire at their due time. Re-asking the same topic closes the older open card (and drops its pending YES).
 - Every answer and expiry is queued in the database first, then delivered (at least once; use the "event" key to de-duplicate).
   A failing deliver hook is retried, up to DELIVER_TRIES times.
@@ -26,7 +27,7 @@ SEND_GRACE = 60          # seconds a "send" YES can still be cancelled
 ACTION_HOOKS: dict[str, str] = {}   # action type -> digest of its configured command (filled from config)
 KINDS = ('yesno', 'one', 'many')
 DELIVER_TRIES = 5
-ACTION_GRACE = 60       # a YES that runs an action can always be undone for at least this long
+ACTION_GRACE = 30       # a YES that runs an action can be undone this long (cards that only send keep SEND_GRACE)
 IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
 MAX_IMAGES = 12
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -374,6 +375,13 @@ def open_cards(con, now: float | None = None) -> list[dict[str, Any]]:
     return out
 
 
+def recently_final(con, now: float | None = None, within: float = 120) -> list[int]:
+    """Answers that waited for their undo window and became final in the last `within` seconds (the phone says "done")."""
+    now = now if now is not None else time.time()
+    return [r[0] for r in con.execute(
+        "SELECT id FROM answers WHERE state = 'final' AND final_at > at AND final_at > ? AND final_at <= ?", (now - within, now))]
+
+
 def _check_pick(c: dict[str, Any], pick: Any) -> list:
     if c['kind'] == 'yesno':
         if pick not in (['yes'], ['no']):
@@ -416,7 +424,7 @@ def answer(con, cid: str, seen_hash: str, pick: Any, note: str, by: str, now: fl
         p = _check_pick(c, pick)
         sending = c['send'] and p == ['yes']
         state = 'pending' if sending else 'final'
-        grace = max(SEND_GRACE, ACTION_GRACE) if c['action'] else SEND_GRACE
+        grace = ACTION_GRACE if c['action'] else SEND_GRACE
         final_at = now + grace if sending else now
         cur = con.execute('INSERT INTO answers (card_id, hash, pick_json, note, by, at, state, final_at) VALUES (?,?,?,?,?,?,?,?)',
                           (cid, c['hash'], json.dumps(p), str(note or '')[:500], by, now, state, final_at))
