@@ -662,7 +662,7 @@ def test_image_endpoint_needs_permission_and_hides_file_names(tmp_path, monkeypa
         assert get('/api/cards/K-9999/images/1')[0] == 404
         status, _, body = get('/api/cards')
         card = json.loads(body)['cards'][0]
-        assert card['images'] == [{'label': '/plan', 'view': 'phone', 'side': 'after'}]
+        assert card['images'] == [{'label': '/plan', 'view': 'phone', 'side': 'after', 'ok': True}]
         assert b'shots/p.png' not in body and b'sha' not in body
         (tmp_path / 'images' / 'shots' / 'p.png').write_bytes(b'other')
         assert get(f'/api/cards/{cid}/images/1')[0] == 409
@@ -677,3 +677,27 @@ def test_ask_cli_passes_images(tmp_path, monkeypatch):
     ask.main(['--by', 'b', '--kind', 'yesno', '--question', 'q',
               '--image', 'file=s/a.png,view=desktop,side=before,label=/', '--image', 'file=s/b.png'])
     assert got['images'] == [{'file': 's/a.png', 'view': 'desktop', 'side': 'before', 'label': '/'}, {'file': 's/b.png'}]
+
+
+def test_image_contents_must_match_the_name(con):
+    put_image('fake.png', b'just text')
+    put_image('jpeg.png', b'\xff\xd8\xff\xe0' + b'0' * 20)
+    put_image('ok.webp', b'RIFF\x00\x00\x00\x00WEBPVP8 ')
+    for name in ('fake.png', 'jpeg.png'):
+        with pytest.raises(ValueError, match='not a PNG'):
+            mk(con, kind='yesno', options=[], images=[{'file': name}])
+    cid = mk(con, kind='yesno', options=[], images=[{'file': 'ok.webp'}])
+    assert store.image(store.get(con, cid), 1)[1] == 'image/webp'
+
+
+def test_answer_is_refused_when_an_image_changed(con):
+    p = put_image('a.png')
+    cid = mk(con, kind='yesno', options=[], images=[{'file': 'a.png'}])
+    c = store.get(con, cid)
+    assert store.image_current(c['images'][0])
+    p.write_bytes(PNG + b'swapped')
+    assert not store.image_current(c['images'][0])
+    with pytest.raises(store.Refused, match='image'):
+        store.answer(con, cid, c['hash'], ['yes'], '', 'me')
+    p.write_bytes(PNG)                                   # put back exactly what was asked: answering works again
+    assert store.answer(con, cid, c['hash'], ['yes'], '', 'me')['state'] == 'final'

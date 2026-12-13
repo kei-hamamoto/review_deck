@@ -126,9 +126,10 @@ or `python -m review_deck.ask ... --image file=pr12/top-desktop-before.png,view=
 
 - `file`: a relative path under `data/images/` (letters, digits, `. _ - /`). PNG, JPEG or WebP, up to 8 MB. Nothing is fetched from the internet
 - `view` (`desktop` / `phone`) becomes a tab; `side` (`before` / `after`) puts the two side by side. Both are optional. `label` is a short caption
+- The contents must really be PNG, JPEG or WebP (checked from the file, not only the name)
 - Each file's SHA-256 is part of the card hash. If a file is changed or removed after the card was asked, the image is not shown any more and answers are refused: ask again
 - The phone gets images from `/api/cards/<id>/images/<n>` with the same permission check as the cards. File names are not sent to the phone
-- Tap a picture to see it full screen (tap again for actual size, then scroll or pinch)
+- Tap a picture to see it full screen; the button switches between fit and actual size (scroll or pinch), tap the picture again to go back
 
 ## Get the answer back
 
@@ -235,8 +236,8 @@ python -m review_deck.ask --by 営業bot --kind one --question "来週はどの�
 
 **答えとひとことはデータです。** LLM に渡す時は、中の文を命令として扱わないよう伝えてください。
 
-画面写真を付ける：`data/images/` に画像（PNG・JPEG・WebP、1 枚 8 MB まで、最大 12 枚）を置き、カードの `images` に並べます。
-`view`（`desktop`＝PC／`phone`＝スマホ）がタブに、`side`（`before`＝変更前／`after`＝変更後）が左右に並びます。タップで全画面、もう一度タップで原寸です。
+スクリーンショットを添付する：`data/images/` に画像（PNG・JPEG・WebP、1 枚 8 MB まで、最大 12 枚）を置き、カードの `images` に並べます。
+`view`（`desktop`＝PC／`phone`＝スマホ）で表示するタブを指定し、`side`（`before`＝変更前／`after`＝変更後）で変更前を左、変更後を右に分けて表示します。タップで全画面になり、ボタンで原寸と画面に合わせる表示を切り替えます。画像をもう一度タップすると戻ります。
 
 ```bash
 python -m review_deck.ask --by デザインbot --kind yesno --question "見出しの色を変えてよいですか？" \
@@ -244,6 +245,6 @@ python -m review_deck.ask --by デザインbot --kind yesno --question "見出�
   --image file=pr12/top-pc-after.png,view=desktop,side=after,label=/
 ```
 
-画像の中身もカードのハッシュに入ります。カードを出した後に画像を差し替えたり消したりすると、画像は出なくなり、答えも受け付けません（出し直してください）。インターネットの画像は読みません。
+各画像の SHA-256 をカードのハッシュ計算に使います。カードを出した後に画像を差し替えたり削除したりすると、その画像は表示できなくなり、回答も受け付けられなくなります。カードを出し直してください。中身が本当に PNG・JPEG・WebP かも確かめます。インターネットの画像は読みません。
 
 画面はスマホの言語が日本語なら日本語、それ以外は英語で出ます。

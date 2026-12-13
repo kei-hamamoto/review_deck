@@ -177,11 +177,47 @@ def _image_file(name: str) -> Path:
     return p
 
 
-def _sha(p: Path) -> str:
-    st = p.stat()
-    if st.st_size > MAX_IMAGE_BYTES:
+def _sniff(data: bytes) -> str | None:
+    """The image type from the file's first bytes (not from its name)."""
+    if data[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'image/png'
+    if data[:3] == b'\xff\xd8\xff':
+        return 'image/jpeg'
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'image/webp'
+    return None
+
+
+def _read_image(p: Path) -> tuple[bytes, str]:
+    """Read at most the size limit (+1 byte to notice a bigger file) and check the contents are an image of the named type."""
+    with open(p, 'rb') as f:
+        data = f.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
         raise ValueError(f'images: {p.name} is larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB')
-    return hashlib.sha256(p.read_bytes()).hexdigest()
+    kind = _sniff(data)
+    if kind is None or kind != IMAGE_TYPES.get(p.suffix.lower()):
+        raise ValueError(f'images: {p.name} is not a PNG, JPEG or WebP file matching its name')
+    return data, kind
+
+
+_SEEN: dict[str, tuple[int, int, str]] = {}   # file -> (mtime_ns, size, sha): avoid re-hashing unchanged files every refresh
+
+
+def image_current(im: dict[str, Any], fresh: bool = False) -> bool:
+    """Is the file still exactly what was hashed into the card? fresh=True always re-reads (used before accepting an answer)."""
+    try:
+        p = _image_file(im['file'])
+        st = p.stat()
+        key = str(p)
+        got = _SEEN.get(key)
+        if got and not fresh and got[:2] == (st.st_mtime_ns, st.st_size):
+            return got[2] == im['sha']
+        data, _ = _read_image(p)
+        sha = hashlib.sha256(data).hexdigest()
+        _SEEN[key] = (st.st_mtime_ns, st.st_size, sha)
+        return sha == im['sha']
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def _check_images(raw: Any) -> list[dict[str, str]]:
@@ -200,7 +236,12 @@ def _check_images(raw: Any) -> list[dict[str, str]]:
         view, side = str(im.get('view') or ''), str(im.get('side') or '')
         if view not in VIEWS or side not in SIDES:
             raise ValueError('images: view must be "desktop" or "phone", side must be "before" or "after" (or leave them out)')
-        out.append({'file': im['file'], 'label': str(im.get('label') or '').strip()[:60], 'view': view, 'side': side, 'sha': _sha(p)})
+        try:
+            data, _ = _read_image(p)
+        except OSError as e:
+            raise ValueError(f'images: cannot read {im.get("file")}: {e}') from None
+        out.append({'file': im['file'], 'label': str(im.get('label') or '').strip()[:60], 'view': view, 'side': side,
+                    'sha': hashlib.sha256(data).hexdigest()})
     return out
 
 
@@ -212,15 +253,14 @@ def image(card: dict[str, Any], n: int) -> tuple[bytes, str]:
     im = ims[n - 1]
     try:
         p = _image_file(im['file'])
-        st = p.stat()
-        if st.st_size > MAX_IMAGE_BYTES:
-            raise Refused('The image has changed. Ask again')
-        data = p.read_bytes()
+        if not p.is_file():
+            raise Refused('The image is gone')
+        data, kind = _read_image(p)
     except (OSError, ValueError):
-        raise Refused('The image is gone') from None
+        raise Refused('The image has changed. Ask again') from None
     if hashlib.sha256(data).hexdigest() != im['sha']:
         raise Refused('The image has changed. Ask again')
-    return data, IMAGE_TYPES[p.suffix.lower()]
+    return data, kind
 
 
 def utf8_ok(s: str) -> bool:
@@ -361,6 +401,8 @@ def answer(con, cid: str, seen_hash: str, pick: Any, note: str, by: str, now: fl
             raise Refused('This card has expired')
         if seen_hash != c['hash']:
             raise Refused('The card has changed. Reload and look again')
+        if not all(image_current(im, fresh=True) for im in c['images']):        # a picture swapped after the card was asked
+            raise Refused('An image on this card has changed. Ask again')
         act = c['action']
         if act and act.get('hook') != ACTION_HOOKS.get(act.get('type')):
             raise Refused('The action behind this card has changed. Ask again')

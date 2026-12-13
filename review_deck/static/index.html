@@ -71,7 +71,8 @@
     padding: 6px 14px; font-size: 14px; font-weight: 600; }
   .tabs button.on { background: var(--ink); border-color: var(--ink); color: #fff; }
   .pair { display: grid; grid-template-columns: 1fr; gap: 8px; }
-  .pair.two { grid-template-columns: 1fr 1fr; }
+  .pair.two { grid-template-columns: 1fr 1fr; align-items: start; }
+  .pair.two > div { display: grid; gap: 8px; }
   .shot { margin: 0; }
   .shot figcaption { font-size: 12px; color: var(--sub); margin-bottom: 4px; }
   .shot figcaption b { color: var(--ink); }
@@ -102,7 +103,7 @@ const T = JA ? {
   none: '当てはまる物なし', answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
   swipeYN: '右へスワイプ＝イエス　左へスワイプ＝ノー', swipePick: '選んでから右へスワイプで決定　左へスワイプで後回し',
   views: { desktop: 'PC', phone: 'スマホ', '': '画像' }, sides: { before: '変更前', after: '変更後', '': '' },
-  close: '閉じる', fit: '画面に合わせる', actual: '原寸', noImage: '画像を出せません',
+  close: '閉じる', fit: '画面に合わせる', actual: '原寸', noImage: '画像を表示できません', changed: '画像が変わりました。出し直しを待ってください',
 } : {
   title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
   from: (s) => `from ${s}`, due: 'due', send: 'can be undone', runs: 'Yes runs:', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
@@ -111,7 +112,7 @@ const T = JA ? {
   none: 'None of these', answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
   swipeYN: 'Swipe right = Yes, left = No', swipePick: 'Choose, then swipe right to answer. Swipe left to skip for now',
   views: { desktop: 'Desktop', phone: 'Phone', '': 'Images' }, sides: { before: 'Before', after: 'After', '': '' },
-  close: 'Close', fit: 'Fit', actual: 'Actual size', noImage: 'Image not available',
+  close: 'Close', fit: 'Fit', actual: 'Actual size', noImage: 'Image not available', changed: 'An image has changed. Wait for the card to be asked again',
 };
 document.getElementById('h1').textContent = T.title;
 document.documentElement.lang = JA ? 'ja' : 'en';
@@ -124,13 +125,13 @@ const shot = (w, h, color, text) => 'data:image/svg+xml,' + encodeURIComponent(
   `<rect x="${w * 0.06}" y="${h * 0.56}" width="${w * 0.5}" height="${h * 0.04}" fill="#d5d2cc"/><rect x="${w * 0.06}" y="${h * 0.64}" width="${w * 0.7}" height="${h * 0.04}" fill="#d5d2cc"/>` +
   `<text x="50%" y="${h * 0.38}" font-size="${w * 0.06}" text-anchor="middle" fill="#555" font-family="sans-serif">${text}</text></svg>`);
 const DEMO_IMAGES = [
-  { label: '/', view: 'desktop', side: 'before', src: shot(1280, 800, '#9a9a9a', 'before') },
-  { label: '/', view: 'desktop', side: 'after', src: shot(1280, 800, '#2457c5', 'after') },
-  { label: '/', view: 'phone', side: 'before', src: shot(390, 844, '#9a9a9a', 'before') },
-  { label: '/', view: 'phone', side: 'after', src: shot(390, 844, '#2457c5', 'after') },
+  { label: '/', view: 'desktop', side: 'before', ok: true, src: shot(1280, 800, '#9a9a9a', 'before') },
+  { label: '/', view: 'desktop', side: 'after', ok: true, src: shot(1280, 800, '#2457c5', 'after') },
+  { label: '/', view: 'phone', side: 'before', ok: true, src: shot(390, 844, '#9a9a9a', 'before') },
+  { label: '/', view: 'phone', side: 'after', ok: true, src: shot(390, 844, '#2457c5', 'after') },
 ];
 const SAMPLE = JA ? [
-  { id: 'K-0005', kind: 'yesno', created_by: 'デザインの係', due_at: now() + 8 * H, hash: 'demo', detail: '', options: [],
+  { id: 'K-0005', kind: 'yesno', created_by: 'デザイン担当', due_at: now() + 8 * H, hash: 'demo', detail: '', options: [],
     question: 'トップページの見出しの色を変えてよいですか？', lines: [['何が変わるか', '見出しの帯を青に']], images: DEMO_IMAGES },
   { id: 'K-0001', kind: 'yesno', created_by: 'コードの係', due_at: now() + 5 * H, hash: 'demo', detail: '', options: [],
     question: '問い合わせフォームの二重送信の直しを、検証環境に入れてよいですか？',
@@ -393,10 +394,11 @@ function imgUrl(c, n) {
   return imgCache.get(key);
 }
 
-function dropImages() {             // free pictures of cards that are gone or changed
-  const keep = new Set(cards.map((c) => `${c.id}:${c.hash}:`));
+function dropImages() {             // free pictures of cards that are gone or changed, and pictures whose file changed
+  const keep = new Set();
+  for (const c of cards) (c.images || []).forEach((im, i) => { if (im.ok) keep.add(`${c.id}:${c.hash}:${i + 1}`); });
   for (const [key, p] of imgCache) {
-    if (!keep.has(key.slice(0, key.lastIndexOf(':') + 1))) { imgCache.delete(key); p.then((u) => u && URL.revokeObjectURL(u)); }
+    if (!keep.has(key)) { imgCache.delete(key); p.then((u) => u && URL.revokeObjectURL(u)); }
   }
 }
 
@@ -416,19 +418,24 @@ function shotsEl(c, s) {
   }
   const shown = items.filter((im) => im.view === s.view);
   const sides = new Set(shown.map((im) => im.side));
-  const pair = $(`<div class="pair ${sides.has('before') && sides.has('after') ? 'two' : ''}"></div>`);
+  const two = sides.has('before') && sides.has('after');
+  const pair = $(`<div class="pair ${two ? 'two' : ''}"></div>`);
+  // before on the left, after on the right; several of one side stack in their column
+  const cols = two ? { before: $('<div></div>'), after: $('<div></div>') } : null;
+  if (cols) { pair.appendChild(cols.before); pair.appendChild(cols.after); }
+  if (c.images.some((im) => !im.ok)) box.appendChild($(`<p class="hint shake">${T.changed}</p>`));
   for (const im of shown) {
     const cap = [T.sides[im.side] ? `<b>${esc(T.sides[im.side])}</b>` : '', esc(im.label)].filter(Boolean).join(' ');
     const fig = $(`<figure class="shot"><figcaption>${cap || '&nbsp;'}</figcaption><button type="button" class="frame"></button></figure>`);
     const frame = fig.querySelector('.frame');
-    imgUrl(c, im.n).then((url) => {
+    (im.ok ? imgUrl(c, im.n) : Promise.resolve(null)).then((url) => {
       if (!url) { frame.appendChild($(`<div class="miss">${T.noImage}</div>`)); return; }
       const img = document.createElement('img');
       img.alt = cap.replace(/<[^>]+>/g, ''); img.src = url; img.draggable = false;
       frame.appendChild(img);
       frame.onclick = () => openZoom(url, img.alt);
     });
-    pair.appendChild(fig);
+    (cols ? (cols[im.side] || (im.side === '' ? cols.before : cols.after)) : pair).appendChild(fig);
   }
   box.appendChild(pair);
   return box;
@@ -445,7 +452,7 @@ function openZoom(url, title) {
   const size = z.querySelector('[data-k=size]');
   size.onclick = () => { z.classList.toggle('full'); size.textContent = z.classList.contains('full') ? T.fit : T.actual; };
   z.querySelector('[data-k=close]').onclick = closeZoom;
-  img.onclick = size.onclick;                 // tap the picture: switch between fit and actual size (then scroll / pinch)
+  img.onclick = closeZoom;                    // tap the picture to go back; the button switches fit / actual size
   document.body.appendChild(z);
   document.body.style.overflow = 'hidden';
 }

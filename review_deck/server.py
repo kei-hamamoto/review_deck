@@ -61,7 +61,8 @@ def public(c: dict) -> dict:
     out = {k: c[k] for k in ('id', 'kind', 'question', 'detail', 'lines', 'options', 'send', 'created_by', 'hash', 'due_at')}
     out['action_type'] = (c.get('action') or {}).get('type')     # a YES that runs something says what it runs
     # images are fetched one by one from /api/cards/<id>/images/<n> (n from 1); the phone never sees file names
-    out['images'] = [{'label': im['label'], 'view': im['view'], 'side': im['side']} for im in c.get('images') or []]
+    out['images'] = [{'label': im['label'], 'view': im['view'], 'side': im['side'], 'ok': store.image_current(im)}
+                     for im in c.get('images') or []]
     if 'pending' in c:
         out['pending'] = c['pending']
     return out
