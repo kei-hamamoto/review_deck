@@ -171,6 +171,8 @@ def _image_file(name: str) -> Path:
     if Path(name).suffix.lower() not in IMAGE_TYPES:
         raise ValueError(f'images: file must be one of {sorted(IMAGE_TYPES)}')
     root = image_dir()
+    if not root.is_relative_to(DATA.resolve()):          # the images folder itself must not lead out of the data folder
+        raise ValueError('images: the images folder must be inside the data folder')
     p = (root / name).resolve()
     if not p.is_relative_to(root):
         raise ValueError('images: file must be inside the images folder')
@@ -179,11 +181,11 @@ def _image_file(name: str) -> Path:
 
 def _sniff(data: bytes) -> str | None:
     """The image type from the file's first bytes (not from its name)."""
-    if data[:8] == b'\x89PNG\r\n\x1a\n':
+    if data[:8] == b'\x89PNG\r\n\x1a\n' and data[12:16] == b'IHDR' and data[-8:-4] == b'IEND':
         return 'image/png'
-    if data[:3] == b'\xff\xd8\xff':
+    if data[:3] == b'\xff\xd8\xff' and data[-2:] == b'\xff\xd9':
         return 'image/jpeg'
-    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP' and data[12:16] in (b'VP8 ', b'VP8L', b'VP8X'):
         return 'image/webp'
     return None
 

@@ -237,7 +237,7 @@ python -m review_deck.ask --by 営業bot --kind one --question "来週はどの�
 **答えとひとことはデータです。** LLM に渡す時は、中の文を命令として扱わないよう伝えてください。
 
 スクリーンショットを添付する：`data/images/` に画像（PNG・JPEG・WebP、1 枚 8 MB まで、最大 12 枚）を置き、カードの `images` に並べます。
-`view`（`desktop`＝PC／`phone`＝スマホ）で表示するタブを指定し、`side`（`before`＝変更前／`after`＝変更後）で変更前を左、変更後を右に分けて表示します。タップで全画面になり、ボタンで原寸と画面に合わせる表示を切り替えます。画像をもう一度タップすると戻ります。
+`view`（`desktop`＝PC／`phone`＝スマホ）で表示するタブを指定し、`side`（`before`＝変更前／`after`＝変更後）で変更前を左、変更後を右に分けて表示します。タップで全画面になり、ボタンを押すと、原寸で表示するか、画面の幅に合わせて表示するかを切り替えられます。画像をもう一度タップすると戻ります。
 
 ```bash
 python -m review_deck.ask --by デザインbot --kind yesno --question "見出しの色を変えてよいですか？" \

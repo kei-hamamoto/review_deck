@@ -561,7 +561,17 @@ def test_single_instance(tmp_path):
     assert p2.returncode != 0 and 'already using' in p2.stderr
 
 
-PNG = b'\x89PNG\r\n\x1a\n' + b'0' * 32
+def _png(color=b'\xff\x00\x00'):
+    import struct
+    import zlib
+
+    def chunk(kind, body):
+        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(b'\x00' + color)) + chunk(b'IEND', b''))
+
+
+PNG = _png()
 
 
 def put_image(name, data=PNG):
@@ -573,13 +583,13 @@ def put_image(name, data=PNG):
 
 def test_images_are_checked_and_hashed_into_the_card(con):
     put_image('pr1/top-desktop-before.png')
-    put_image('pr1/top-desktop-after.png', PNG + b'after')
+    put_image('pr1/top-desktop-after.png', _png(b'\x00\x00\xff'))
     ims = [{'file': 'pr1/top-desktop-before.png', 'view': 'desktop', 'side': 'before', 'label': '/'},
            {'file': 'pr1/top-desktop-after.png', 'view': 'desktop', 'side': 'after', 'label': '/'}]
     cid = mk(con, kind='yesno', options=[], images=ims)
     c = store.get(con, cid)
     assert [im['side'] for im in c['images']] == ['before', 'after'] and len(c['images'][0]['sha']) == 64
-    assert store.image(c, 2) == (PNG + b'after', 'image/png')
+    assert store.image(c, 2) == (_png(b'\x00\x00\xff'), 'image/png')
     with pytest.raises(store.Refused):
         store.image(c, 3)
     # same text but another picture is a different card
@@ -603,7 +613,7 @@ def test_changed_or_too_big_image_is_not_served(con, monkeypatch):
     p = put_image('a.png')
     cid = mk(con, kind='yesno', options=[], images=[{'file': 'a.png'}])
     c = store.get(con, cid)
-    p.write_bytes(PNG + b'changed')
+    p.write_bytes(_png(b'\x00\xff\x00'))
     with pytest.raises(store.Refused, match='changed'):
         store.image(c, 1)
     p.unlink()
@@ -613,6 +623,19 @@ def test_changed_or_too_big_image_is_not_served(con, monkeypatch):
     put_image('big.png')
     with pytest.raises(ValueError, match='larger'):
         mk(con, kind='yesno', options=[], images=[{'file': 'big.png'}])
+
+
+def test_images_folder_must_stay_inside_data(con, tmp_path):
+    import os
+    outside = tmp_path.parent / (tmp_path.name + '-outside')
+    outside.mkdir()
+    (outside / 'a.png').write_bytes(PNG)
+    try:
+        os.symlink(outside, tmp_path / 'images', target_is_directory=True)
+    except OSError:
+        pytest.skip('symlinks not allowed here')
+    with pytest.raises(ValueError, match='inside the data folder'):
+        mk(con, kind='yesno', options=[], images=[{'file': 'a.png'}])
 
 
 def test_old_database_gets_the_images_column(tmp_path, monkeypatch):
@@ -681,9 +704,10 @@ def test_ask_cli_passes_images(tmp_path, monkeypatch):
 
 def test_image_contents_must_match_the_name(con):
     put_image('fake.png', b'just text')
-    put_image('jpeg.png', b'\xff\xd8\xff\xe0' + b'0' * 20)
+    put_image('jpeg.png', b'\xff\xd8\xff\xe0' + b'0' * 20 + b'\xff\xd9')
+    put_image('head.png', b'\x89PNG\r\n\x1a\n' + b'0' * 32)       # signature only, no image inside
     put_image('ok.webp', b'RIFF\x00\x00\x00\x00WEBPVP8 ')
-    for name in ('fake.png', 'jpeg.png'):
+    for name in ('fake.png', 'jpeg.png', 'head.png'):
         with pytest.raises(ValueError, match='not a PNG'):
             mk(con, kind='yesno', options=[], images=[{'file': name}])
     cid = mk(con, kind='yesno', options=[], images=[{'file': 'ok.webp'}])
@@ -695,7 +719,7 @@ def test_answer_is_refused_when_an_image_changed(con):
     cid = mk(con, kind='yesno', options=[], images=[{'file': 'a.png'}])
     c = store.get(con, cid)
     assert store.image_current(c['images'][0])
-    p.write_bytes(PNG + b'swapped')
+    p.write_bytes(_png(b'\x00\xff\x00'))
     assert not store.image_current(c['images'][0])
     with pytest.raises(store.Refused, match='image'):
         store.answer(con, cid, c['hash'], ['yes'], '', 'me')

@@ -103,7 +103,7 @@ const T = JA ? {
   none: '当てはまる物なし', answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
   swipeYN: '右へスワイプ＝イエス　左へスワイプ＝ノー', swipePick: '選んでから右へスワイプで決定　左へスワイプで後回し',
   views: { desktop: 'PC', phone: 'スマホ', '': '画像' }, sides: { before: '変更前', after: '変更後', '': '' },
-  close: '閉じる', fit: '画面に合わせる', actual: '原寸', noImage: '画像を表示できません', changed: '画像が変わりました。出し直しを待ってください',
+  close: '閉じる', fit: '画面に合わせる', actual: '原寸', noImage: '画像を表示できません', changed: '画像が変更されたか、削除されました。カードが出し直されるまでお待ちください',
 } : {
   title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
   from: (s) => `from ${s}`, due: 'due', send: 'can be undone', runs: 'Yes runs:', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
@@ -112,7 +112,7 @@ const T = JA ? {
   none: 'None of these', answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
   swipeYN: 'Swipe right = Yes, left = No', swipePick: 'Choose, then swipe right to answer. Swipe left to skip for now',
   views: { desktop: 'Desktop', phone: 'Phone', '': 'Images' }, sides: { before: 'Before', after: 'After', '': '' },
-  close: 'Close', fit: 'Fit', actual: 'Actual size', noImage: 'Image not available', changed: 'An image has changed. Wait for the card to be asked again',
+  close: 'Close', fit: 'Fit', actual: 'Actual size', noImage: 'Image not available', changed: 'An image was changed or removed. Wait for the card to be asked again',
 };
 document.getElementById('h1').textContent = T.title;
 document.documentElement.lang = JA ? 'ja' : 'en';
