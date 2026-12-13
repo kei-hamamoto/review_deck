@@ -2,7 +2,7 @@
 
     python -m review_deck.ask --by my-agent --kind one --question "Which region first?" \
         --option Osaka --option Kobe [--detail ...] [--line "Why=..."] [--topic region] [--hours 24] [--send] \
-        [--reply-to '{"channel": "..."}']
+        [--reply-to '{"channel": "..."}'] [--image file=shots/top-pc-before.png,view=desktop,side=before,label=Top]
 
 Drops the request into <data>/inbox and prints the card id (e.g. K-0012) once the server has taken it.
 """
@@ -50,11 +50,15 @@ def main(argv=None) -> None:
     ap.add_argument('--hours', type=float, default=24, help='expires after this many hours')
     ap.add_argument('--send', action='store_true', help='yesno only: YES can be cancelled for a short time')
     ap.add_argument('--reply-to', default='{}', help='JSON object passed to your deliver hook')
+    ap.add_argument('--image', action='append', default=[],
+                    help='file=<path under <data>/images>[,view=desktop|phone][,side=before|after][,label=...]')
     ap.add_argument('--data', default=None)
     a = ap.parse_args(argv)
     req = {'kind': a.kind, 'question': a.question, 'detail': a.detail, 'options': a.option,
            'lines': [ln.split('=', 1) for ln in a.line if '=' in ln], 'created_by': a.by,
            'reply_to': json.loads(a.reply_to), 'topic': a.topic, 'due_hours': a.hours, 'send': a.send}
+    if a.image:
+        req['images'] = [dict(kv.split('=', 1) for kv in im.split(',') if '=' in kv) for im in a.image]
     try:
         print(put(req, a.data))
     except (ValueError, TimeoutError) as e:

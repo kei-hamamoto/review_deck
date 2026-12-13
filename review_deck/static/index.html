@@ -65,6 +65,27 @@
   .flash { text-align: center; color: var(--yes); font-size: 14px; margin: 4px 0 0; }
   .shake { animation: shake .4s; color: var(--no); font-weight: 700; }
   @keyframes shake { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+  .shots { margin: 10px 0 4px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+  .tabs button { appearance: none; border: 1px solid var(--line); background: #fff; color: var(--sub); border-radius: 999px;
+    padding: 6px 14px; font-size: 14px; font-weight: 600; }
+  .tabs button.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .pair { display: grid; grid-template-columns: 1fr; gap: 8px; }
+  .pair.two { grid-template-columns: 1fr 1fr; align-items: start; }
+  .pair.two > div { display: grid; gap: 8px; }
+  .shot { margin: 0; }
+  .shot figcaption { font-size: 12px; color: var(--sub); margin-bottom: 4px; }
+  .shot figcaption b { color: var(--ink); }
+  .shot .frame { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #f0efeb; max-height: 46vh;
+    display: block; width: 100%; padding: 0; cursor: zoom-in; }
+  .shot img { display: block; width: 100%; height: auto; }
+  .shot .miss { font-size: 12px; color: var(--sub); padding: 18px 8px; text-align: center; }
+  .zoom { position: fixed; inset: 0; z-index: 20; background: rgba(20,20,20,.94); overflow: auto; -webkit-overflow-scrolling: touch; }
+  .zoom img { display: block; width: 100%; height: auto; }
+  .zoom.full img { width: auto; max-width: none; }
+  .zoom .bar { position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: calc(8px + env(safe-area-inset-top)) 12px 8px; background: rgba(20,20,20,.85); color: #fff; font-size: 14px; }
+  .zoom .bar button { border: 0; border-radius: 10px; padding: 8px 14px; font-size: 15px; font-weight: 700; background: #fff; color: var(--ink); }
   .demo { background: var(--warn-bg); color: var(--warn); font-size: 13px; border-radius: 10px; padding: 8px 12px; margin: 6px 0 0; }
 </style>
 </head>
@@ -81,6 +102,8 @@ const T = JA ? {
   note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: '確定する', sendingIn: (n) => `あと ${n} 秒で確定します`, cancel: '取り消す', sendingNow: '確定します（もう取り消せません）',
   none: '当てはまる物なし', answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
   swipeYN: '右へスワイプ＝イエス　左へスワイプ＝ノー', swipePick: '選んでから右へスワイプで決定　左へスワイプで後回し',
+  views: { desktop: 'PC', phone: 'スマホ', '': '画像' }, sides: { before: '変更前', after: '変更後', '': '' },
+  close: '閉じる', fit: '画面に合わせる', actual: '原寸', noImage: '画像を表示できません', changed: '画像が差し替えられたか削除されたため、このカードには回答できません。新しいカードが届いたら、そちらに回答してください',
 } : {
   title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
   from: (s) => `from ${s}`, due: 'due', send: 'can be undone', runs: 'Yes runs:', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
@@ -88,12 +111,28 @@ const T = JA ? {
   note: 'Note (optional)', answer: 'Answer', sendBtn: 'Confirm', sendingIn: (n) => `Final in ${n} s`, cancel: 'Undo', sendingNow: 'Final (can no longer be undone)',
   none: 'None of these', answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
   swipeYN: 'Swipe right = Yes, left = No', swipePick: 'Choose, then swipe right to answer. Swipe left to skip for now',
+  views: { desktop: 'Desktop', phone: 'Phone', '': 'Images' }, sides: { before: 'Before', after: 'After', '': '' },
+  close: 'Close', fit: 'Fit', actual: 'Actual size', noImage: 'Image not available', changed: 'An image was changed or removed. Wait for the card to be asked again',
 };
 document.getElementById('h1').textContent = T.title;
 document.documentElement.lang = JA ? 'ja' : 'en';
 const DEMO = new URLSearchParams(location.search).has('demo');
 const H = 3600, now = () => Date.now() / 1000;
+// sample screenshots for ?demo (drawn here, nothing is loaded)
+const shot = (w, h, color, text) => 'data:image/svg+xml,' + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#fff"/>` +
+  `<rect width="100%" height="${h * 0.12}" fill="${color}"/><rect x="${w * 0.06}" y="${h * 0.2}" width="${w * 0.88}" height="${h * 0.3}" rx="12" fill="#eceae5"/>` +
+  `<rect x="${w * 0.06}" y="${h * 0.56}" width="${w * 0.5}" height="${h * 0.04}" fill="#d5d2cc"/><rect x="${w * 0.06}" y="${h * 0.64}" width="${w * 0.7}" height="${h * 0.04}" fill="#d5d2cc"/>` +
+  `<text x="50%" y="${h * 0.38}" font-size="${w * 0.06}" text-anchor="middle" fill="#555" font-family="sans-serif">${text}</text></svg>`);
+const DEMO_IMAGES = [
+  { label: '/', view: 'desktop', side: 'before', ok: true, src: shot(1280, 800, '#9a9a9a', 'before') },
+  { label: '/', view: 'desktop', side: 'after', ok: true, src: shot(1280, 800, '#2457c5', 'after') },
+  { label: '/', view: 'phone', side: 'before', ok: true, src: shot(390, 844, '#9a9a9a', 'before') },
+  { label: '/', view: 'phone', side: 'after', ok: true, src: shot(390, 844, '#2457c5', 'after') },
+];
 const SAMPLE = JA ? [
+  { id: 'K-0005', kind: 'yesno', created_by: 'デザイン担当', due_at: now() + 8 * H, hash: 'demo', detail: '', options: [],
+    question: 'トップページの見出しの色を変えてよいですか？', lines: [['何が変わるか', '見出しの帯を青に']], images: DEMO_IMAGES },
   { id: 'K-0001', kind: 'yesno', created_by: 'コードの係', due_at: now() + 5 * H, hash: 'demo', detail: '', options: [],
     question: '問い合わせフォームの二重送信の直しを、検証環境に入れてよいですか？',
     lines: [['なぜ', '同じ返信が 2 通届いていた'], ['何が変わるか', '1 回の送信で返信は 1 通だけ'], ['確かめたこと', '試験 4 件通過']] },
@@ -104,6 +143,8 @@ const SAMPLE = JA ? [
   { id: 'K-0004', kind: 'yesno', send: true, created_by: 'メールの係', due_at: now() + 3 * H, hash: 'demo', detail: '', options: [],
     question: 'お知らせメール 12 通を送ってよいですか？', lines: [['宛先', '先月申し込んだ 12 件'], ['件名', '年末年始の営業日のお知らせ']] },
 ] : [
+  { id: 'K-0005', kind: 'yesno', created_by: 'design agent', due_at: now() + 8 * H, hash: 'demo', detail: '', options: [],
+    question: 'Change the colour of the top page header?', lines: [['What changes', 'Header band becomes blue']], images: DEMO_IMAGES },
   { id: 'K-0001', kind: 'yesno', created_by: 'code agent', due_at: now() + 5 * H, hash: 'demo', detail: '', options: [],
     question: 'Merge the fix for duplicate contact-form replies into staging?',
     lines: [['Why', 'Customers got the same reply twice'], ['What changes', 'One reply per submission'], ['Checked', '4 tests pass']] },
@@ -130,6 +171,7 @@ async function load() {
       if (k) { localStorage.setItem('review_deck_key', k.trim()); return load(); }
     }
     if (!r.ok) { msg = j.error || T.failed; cards = []; } else { msg = ''; cards = j.cards; }
+    dropImages();
   } catch (e) { msg = T.offline; }
   render();
 }
@@ -277,6 +319,7 @@ function cardEl(c) {
   el.appendChild($(`<p class="q">${esc(c.question)}</p>`));
   if (c.detail) el.appendChild($(`<p class="detail">${esc(c.detail)}</p>`));
   if (c.lines && c.lines.length) el.appendChild($(`<ul class="lines">${c.lines.map(([k, v]) => `<li><b>${esc(k)}</b>${esc(v)}</li>`).join('')}</ul>`));
+  if (c.images && c.images.length) el.appendChild(shotsEl(c, s));
 
   if (done[c.id]) {
     el.appendChild($(`<p class="done">${T.answered}: <b>${esc(answerText(c, done[c.id].pick))}</b>${done[c.id].note ? `<br>${T.noteLabel}: ${esc(done[c.id].note)}` : ''}</p>`));
@@ -336,6 +379,89 @@ function cardEl(c) {
   return el;
 }
 
+// Screenshots: tabs per view (desktop / phone), before and after side by side, tap to open full screen.
+// Images are fetched with the same key as the cards and kept per card version, so the 5 s refresh does not reload them.
+const imgCache = new Map();
+function imgUrl(c, n) {
+  if (DEMO) return Promise.resolve(c.images[n - 1].src);
+  const key = `${c.id}:${c.hash}:${n}`;
+  if (!imgCache.has(key)) {
+    imgCache.set(key, fetch(`/api/cards/${c.id}/images/${n}`, { cache: 'no-store', headers: authHeaders() })
+      .then((r) => { if (!r.ok) throw new Error(); return r.blob(); })
+      .then((b) => URL.createObjectURL(b))
+      .catch(() => { imgCache.delete(key); return null; }));
+  }
+  return imgCache.get(key);
+}
+
+function dropImages() {             // free pictures of cards that are gone or changed, and pictures whose file changed
+  const keep = new Set();
+  for (const c of cards) (c.images || []).forEach((im, i) => { if (im.ok) keep.add(`${c.id}:${c.hash}:${i + 1}`); });
+  for (const [key, p] of imgCache) {
+    if (!keep.has(key)) { imgCache.delete(key); p.then((u) => u && URL.revokeObjectURL(u)); }
+  }
+}
+
+function shotsEl(c, s) {
+  const box = $('<div class="shots"></div>');
+  const items = c.images.map((im, i) => ({ ...im, n: i + 1 }));
+  const views = [...new Set(items.map((im) => im.view))];
+  if (!views.includes(s.view)) s.view = views[0];
+  if (views.length > 1) {
+    const tabs = $('<div class="tabs"></div>');
+    for (const v of views) {
+      const b = $(`<button type="button" class="${v === s.view ? 'on' : ''}">${esc(T.views[v] || v)}</button>`);
+      b.onclick = () => { s.view = v; box.replaceWith(shotsEl(c, s)); };
+      tabs.appendChild(b);
+    }
+    box.appendChild(tabs);
+  }
+  const shown = items.filter((im) => im.view === s.view);
+  const sides = new Set(shown.map((im) => im.side));
+  const two = sides.has('before') && sides.has('after');
+  const pair = $(`<div class="pair ${two ? 'two' : ''}"></div>`);
+  // before on the left, after on the right; several of one side stack in their column
+  const cols = two ? { before: $('<div></div>'), after: $('<div></div>') } : null;
+  if (cols) { pair.appendChild(cols.before); pair.appendChild(cols.after); }
+  if (c.images.some((im) => !im.ok)) box.appendChild($(`<p class="hint shake">${T.changed}</p>`));
+  for (const im of shown) {
+    const cap = [T.sides[im.side] ? `<b>${esc(T.sides[im.side])}</b>` : '', esc(im.label)].filter(Boolean).join(' ');
+    const fig = $(`<figure class="shot"><figcaption>${cap || '&nbsp;'}</figcaption><button type="button" class="frame"></button></figure>`);
+    const frame = fig.querySelector('.frame');
+    (im.ok ? imgUrl(c, im.n) : Promise.resolve(null)).then((url) => {
+      if (!url) { frame.appendChild($(`<div class="miss">${T.noImage}</div>`)); return; }
+      const img = document.createElement('img');
+      img.alt = cap.replace(/<[^>]+>/g, ''); img.src = url; img.draggable = false;
+      frame.appendChild(img);
+      frame.onclick = () => openZoom(url, img.alt);
+    });
+    (cols ? (cols[im.side] || (im.side === '' ? cols.before : cols.after)) : pair).appendChild(fig);
+  }
+  box.appendChild(pair);
+  return box;
+}
+
+function openZoom(url, title) {
+  closeZoom();
+  const z = $(`<div class="zoom" id="zoom" role="dialog" aria-modal="true"><div class="bar"><span></span><span>
+    <button type="button" data-k="size">${T.actual}</button> <button type="button" data-k="close">${T.close}</button></span></div></div>`);
+  z.querySelector('.bar span').textContent = title;
+  const img = document.createElement('img');
+  img.src = url; img.alt = title;
+  z.appendChild(img);
+  const size = z.querySelector('[data-k=size]');
+  size.onclick = () => { z.classList.toggle('full'); size.textContent = z.classList.contains('full') ? T.fit : T.actual; };
+  z.querySelector('[data-k=close]').onclick = closeZoom;
+  img.onclick = closeZoom;                    // tap the picture to go back; the button switches fit / actual size
+  document.body.appendChild(z);
+  document.body.style.overflow = 'hidden';
+}
+function closeZoom() {
+  const z = document.getElementById('zoom');
+  if (z) { z.remove(); document.body.style.overflow = ''; }
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeZoom(); });
+
 // Take the card's lock and copy the answer at the moment the user acts (button or swipe).
 // One lock for both, held until the result is shown: never two answers for one action.
 function begin(c, el, forcePick) {
@@ -386,7 +512,9 @@ function tickUndo() {
 }
 setInterval(tickUndo, 1000);
 load();
-setInterval(() => { if (!DEMO && document.visibilityState === 'visible' && !document.activeElement.matches('textarea')) load(); }, 5000);
+setInterval(() => {
+  if (!DEMO && document.visibilityState === 'visible' && !document.activeElement.matches('textarea') && !document.getElementById('zoom')) load();
+}, 5000);
 </script>
 </body>
 </html>
