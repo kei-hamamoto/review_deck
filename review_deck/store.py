@@ -376,7 +376,7 @@ def open_cards(con, now: float | None = None) -> list[dict[str, Any]]:
     return out
 
 
-def recently_final(con, now: float | None = None, within: float = 120) -> list[int]:
+def recently_final(con, now: float | None = None, within: float = 600) -> list[int]:
     """Answers that waited for their undo window and became final in the last `within` seconds (the phone says "done")."""
     now = now if now is not None else time.time()
     # counted from when it really became final (the card's closed_at), not the planned time: a late finalize is still reported

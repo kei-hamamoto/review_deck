@@ -104,22 +104,22 @@ const T = JA ? {
   title: '確認', demo: '見本です。押しても何も起きません。', left: (n) => `あと ${n} 件`, empty: '今は確認する物はありません 🎉',
   from: (s) => `${s}から`, due: '期限', send: '確定前に取り消せる', runs: 'イエスで動く：', min: (n) => `あと ${n} 分`, hour: (n) => `あと ${n} 時間`, day: (n) => `あと ${n} 日`,
   no: 'ノー', yes: 'イエス', yesSend: 'イエス（次に確定）', many: '当てはまる物を全部選んでください（無ければ選ばずに「当てはまる物なし」）', one: '1 つ選んでください',
-  note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: '確定する',
+  note: 'ひとこと（なくても大丈夫）', answer: '答える', sendBtn: 'イエスを送る',
   none: '当てはまる物なし', answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
   swipeYN: '右へスワイプ＝イエス　左へスワイプ＝ノー', swipePick: '選んでから右へスワイプで決定　左へスワイプで後回し',
   views: { desktop: 'PC', phone: 'スマホ', '': '画像' }, sides: { before: '変更前', after: '変更後', '': '' },
-  pendTitle: (n) => `確定待ち ${n}件`, pendSec: (n) => n > 0 ? `あと${n}秒` : '確定中', cancelAsk: (q) => `「${q}」のイエスを取り消しますか？`,
+  pendTitle: (n) => `確定待ち ${n}件`, pendSec: (n) => n > 0 ? `あと${n}秒` : '確定中', undoLate: '取り消しが間に合いませんでした。イエスはそのまま確定します',
   cancelled: 'イエスを取り消しました。カードを戻しました', finalized: (q) => `確定しました：${q}`, waiting: (n) => `イエス：${n} 秒後に確定します（上の列から取り消せます）`,
   close: '閉じる', fit: '画面に合わせる', actual: '原寸', noImage: '画像を表示できません', changed: '画像が差し替えられたか削除されたため、このカードには回答できません。新しいカードが届いたら、そちらに回答してください',
 } : {
   title: 'Review', demo: 'Sample cards. Nothing is sent.', left: (n) => `${n} left`, empty: 'Nothing to review 🎉',
   from: (s) => `from ${s}`, due: 'due', send: 'can be undone', runs: 'Yes runs:', min: (n) => `in ${n} min`, hour: (n) => `in ${n} h`, day: (n) => `in ${n} days`,
   no: 'No', yes: 'Yes', yesSend: 'Yes (then confirm)', many: 'Choose all that apply (or none)', one: 'Choose one',
-  note: 'Note (optional)', answer: 'Answer', sendBtn: 'Confirm',
+  note: 'Note (optional)', answer: 'Answer', sendBtn: 'Send Yes',
   none: 'None of these', answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
   swipeYN: 'Swipe right = Yes, left = No', swipePick: 'Choose, then swipe right to answer. Swipe left to skip for now',
   views: { desktop: 'Desktop', phone: 'Phone', '': 'Images' }, sides: { before: 'Before', after: 'After', '': '' },
-  pendTitle: (n) => `Waiting ${n}`, pendSec: (n) => n > 0 ? `${n}s` : 'finalizing', cancelAsk: (q) => `Undo the Yes on "${q}"?`,
+  pendTitle: (n) => `Waiting ${n}`, pendSec: (n) => n > 0 ? `${n}s` : 'finalizing', undoLate: 'Too late to undo. The Yes stays and becomes final',
   cancelled: 'Yes undone. The card is back', finalized: (q) => `Done: ${q}`, waiting: (n) => `Yes: final in ${n} s (undo from the row at the top)`,
   close: 'Close', fit: 'Fit', actual: 'Actual size', noImage: 'Image not available', changed: 'An image was changed or removed. Wait for the card to be asked again',
 };
@@ -170,21 +170,21 @@ const $ = (h) => { const t = document.createElement('template'); t.innerHTML = h
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const authHeaders = () => { const k = localStorage.getItem('review_deck_key'); return k ? { Authorization: 'Bearer ' + k } : {}; };
 
+let loadSeq = 0;
 async function load() {
   if (DEMO) { cards = SAMPLE; render(); return; }
+  const my = ++loadSeq;                            // an older reply that arrives late is dropped (it may still show an undone Yes)
   try {
-    const t0 = now();
     const r = await fetch('/api/cards', { cache: 'no-store', headers: authHeaders() });
     const j = await r.json();
-    const lag = now() - t0;                        // count the round trip against the undo time: never show more than the server allows
-    for (const c of j.cards || []) if (c.pending) c.pending.left = Math.max(0, c.pending.left - lag);
+    if (my !== loadSeq) return;
     if (r.status === 401 && j.auth === 'token') {
       const k = prompt(T.key);
       if (k) { localStorage.setItem('review_deck_key', k.trim()); return load(); }
     }
     if (!r.ok) { msg = j.error || T.failed; cards = []; } else { msg = ''; cards = j.cards; noteFinal(j.final || []); }
     dropImages();
-  } catch (e) { msg = T.offline; }
+  } catch (e) { if (my !== loadSeq) return; msg = T.offline; }
   render();
 }
 
@@ -215,7 +215,9 @@ const isPending = (c) => !!(c.pending || (local[c.id] || {}).demoPending);
 let front = [];        // cards whose Yes was undone come back first
 let seenPending = {};  // answer_id -> question, to say "done" when the server reports it final
 function noteFinal(finalIds) {
-  for (const id of finalIds) if (seenPending[id]) { showFlash(T.finalized(seenPending[id])); delete seenPending[id]; }
+  const said = finalIds.filter((id) => seenPending[id]).map((id) => seenPending[id]);
+  if (said.length) showFlash(T.finalized(said.join(' / ')));
+  for (const id of finalIds) delete seenPending[id];
   for (const c of cards) if (c.pending) seenPending[c.pending.answer_id] = short(c.question);
 }
 function short(q) { return q.length > 22 ? q.slice(0, 21) + '…' : q; }
@@ -240,13 +242,13 @@ function renderPend() {
     const p = pendingOf(c);
     const b = $(`<button data-deadline="${p.deadline}"><span class="q">${esc(c.question)}</span><span class="sec"></span></button>`);
     b.querySelector('.sec').textContent = T.pendSec(Math.ceil(p.deadline - now()));
-    b.onclick = () => undo(c, b);
+    b.onclick = () => undo(c, b);                  // one tap undoes it; the server decides whether it was still in time
     box.appendChild(b);
   }
 }
 async function undo(c, b) {
   const s = local[c.id];
-  if (!isPending(c) || pendingOf(c).deadline <= now() || !confirm(T.cancelAsk(short(c.question)))) return;
+  if (!isPending(c) || b.disabled) return;
   b.disabled = true;
   try {
     if (DEMO) { clearInterval(s.timer); s.demoPending = null; }
@@ -254,7 +256,7 @@ async function undo(c, b) {
     s.pick = []; s.busy = false;
     front = [c.id, ...front.filter((x) => x !== c.id)];
     showFlash(T.cancelled);
-  } catch (e) { alert(e.message); }
+  } catch (e) { showFlash(T.undoLate); }
   await load();
 }
 
@@ -537,6 +539,7 @@ async function send(c, snap) {
     else {                                          // move it to the waiting row now, even if the next refresh fails
       c.pending = { answer_id: r.answer_id, left: r.left, pick };
       showFlash(T.waiting(Math.round(r.left))); seenPending[r.answer_id] = short(c.question); front = front.filter((x) => x !== c.id);
+      s.busy = false; render();                   // show the next card and the waiting row before the refresh comes back
     }
   } catch (e) { alert(e.message); s.pick = []; }
   await load();          // keep the lock until the screen shows the result
@@ -554,7 +557,6 @@ function tickUndo() {
   for (const b of document.querySelectorAll('.pend button[data-deadline]')) {
     const left = Math.ceil(Number(b.dataset.deadline) - now());
     b.querySelector('.sec').textContent = T.pendSec(left);
-    if (left <= 0) b.disabled = true;           // the server is making it final: no undo now
   }
 }
 setInterval(tickUndo, 1000);

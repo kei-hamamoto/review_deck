@@ -466,7 +466,7 @@ def test_recently_final_lists_only_waited_answers(con):
     assert store.recently_final(con, now=t0 + 10) == []
     store.finalize_due(con, now=t0 + 31)
     assert store.recently_final(con, now=t0 + 31) == [ay]          # "done" for the Yes that waited, not for the plain answer
-    assert store.recently_final(con, now=t0 + 30 + 121) == []
+    assert store.recently_final(con, now=t0 + 31 + 601) == []
 
 
 def test_api_cards_reports_final(con, monkeypatch):
