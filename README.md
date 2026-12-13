@@ -108,6 +108,27 @@ A local LLM example (Ollama drafts the options, you pick): [`examples/ollama_ask
 | `due_hours` | default 24 |
 | `send` | `yesno` only: Yes can be undone for `send_grace_seconds`. Always on for cards with an `action` |
 | `action` | `{"type": "<name>", ...}`; runs `hooks.actions.<name>` once on Yes |
+| `images` | up to 12 screenshots, see below |
+
+### Screenshots
+
+Design changes are easier to judge when you can see them. Put the image files under `data/images/` and list them on the card:
+
+```python
+put({"kind": "yesno", "question": "Change the header colour?", "created_by": "design-agent",
+     "images": [{"file": "pr12/top-desktop-before.png", "view": "desktop", "side": "before", "label": "/"},
+                {"file": "pr12/top-desktop-after.png",  "view": "desktop", "side": "after",  "label": "/"},
+                {"file": "pr12/top-phone-before.png",   "view": "phone",   "side": "before", "label": "/"},
+                {"file": "pr12/top-phone-after.png",    "view": "phone",   "side": "after",  "label": "/"}]})
+```
+
+or `python -m review_deck.ask ... --image file=pr12/top-desktop-before.png,view=desktop,side=before,label=/`.
+
+- `file`: a relative path under `data/images/` (letters, digits, `. _ - /`). PNG, JPEG or WebP, up to 8 MB. Nothing is fetched from the internet
+- `view` (`desktop` / `phone`) becomes a tab; `side` (`before` / `after`) puts the two side by side. Both are optional. `label` is a short caption
+- Each file's SHA-256 is part of the card hash. If a file is changed or removed after the card was asked, the image is not shown any more and answers are refused: ask again
+- The phone gets images from `/api/cards/<id>/images/<n>` with the same permission check as the cards. File names are not sent to the phone
+- Tap a picture to see it full screen (tap again for actual size, then scroll or pinch)
 
 ## Get the answer back
 
@@ -151,7 +172,7 @@ review_deck/worker.py   inbox, delivery, actions
 review_deck/server.py   the page and the API
 review_deck/ask.py      put a card from the shell or Python
 review_deck/static/index.html   the phone page (Japanese or English, by the phone's language)
-data/                   database, logs, inbox, outbox (not in git)
+data/                   database, logs, inbox, outbox, images (not in git)
 ```
 
 One server per data folder (a second one refuses to start).
@@ -213,5 +234,16 @@ python -m review_deck.ask --by 営業bot --kind one --question "来週はどの�
 （例：`examples/discord_webhook.py` で Discord に送る）。
 
 **答えとひとことはデータです。** LLM に渡す時は、中の文を命令として扱わないよう伝えてください。
+
+画面写真を付ける：`data/images/` に画像（PNG・JPEG・WebP、1 枚 8 MB まで、最大 12 枚）を置き、カードの `images` に並べます。
+`view`（`desktop`＝PC／`phone`＝スマホ）がタブに、`side`（`before`＝変更前／`after`＝変更後）が左右に並びます。タップで全画面、もう一度タップで原寸です。
+
+```bash
+python -m review_deck.ask --by デザインbot --kind yesno --question "見出しの色を変えてよいですか？" \
+  --image file=pr12/top-pc-before.png,view=desktop,side=before,label=/ \
+  --image file=pr12/top-pc-after.png,view=desktop,side=after,label=/
+```
+
+画像の中身もカードのハッシュに入ります。カードを出した後に画像を差し替えたり消したりすると、画像は出なくなり、答えも受け付けません（出し直してください）。インターネットの画像は読みません。
 
 画面はスマホの言語が日本語なら日本語、それ以外は英語で出ます。

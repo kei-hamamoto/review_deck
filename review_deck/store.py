@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -26,6 +27,12 @@ ACTION_HOOKS: dict[str, str] = {}   # action type -> digest of its configured co
 KINDS = ('yesno', 'one', 'many')
 DELIVER_TRIES = 5
 ACTION_GRACE = 60       # a YES that runs an action can always be undone for at least this long
+IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
+MAX_IMAGES = 12
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+VIEWS = ('', 'desktop', 'phone')
+SIDES = ('', 'before', 'after')
+_IMAGE_NAME = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}(/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){0,3}$')
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cards (
@@ -33,7 +40,7 @@ CREATE TABLE IF NOT EXISTS cards (
   detail TEXT NOT NULL DEFAULT '', lines_json TEXT NOT NULL DEFAULT '[]', options_json TEXT NOT NULL DEFAULT '[]',
   send INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL, reply_json TEXT NOT NULL, action_json TEXT NOT NULL DEFAULT 'null',
   topic TEXT NOT NULL DEFAULT '', hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', due_at REAL NOT NULL,
-  created_at REAL NOT NULL, closed_at REAL
+  created_at REAL NOT NULL, closed_at REAL, images_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS answers (
   id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL UNIQUE REFERENCES cards(id), hash TEXT NOT NULL,
@@ -68,6 +75,13 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     con.execute('PRAGMA journal_mode=WAL')
     con.execute('PRAGMA foreign_keys=ON')
     con.executescript(SCHEMA)
+    cols = {r['name'] for r in con.execute('PRAGMA table_info(cards)')}
+    if 'images_json' not in cols:                       # databases made before cards had images
+        try:
+            con.execute("ALTER TABLE cards ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'")
+        except sqlite3.OperationalError as e:           # another process added it first
+            if 'duplicate column' not in str(e):
+                raise
     return con
 
 
@@ -92,6 +106,8 @@ def command_digest(cmd: list[str]) -> str:
 def card_hash(c: dict[str, Any]) -> str:
     """Hash of everything an answer depends on. Any change means a different card."""
     body = {k: c.get(k) for k in ('kind', 'question', 'detail', 'lines', 'options', 'send', 'created_by', 'reply_to', 'action')}
+    if c.get('images'):                                 # cards without images keep the hash they always had
+        body['images'] = c['images']
     return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
 
 
@@ -135,12 +151,76 @@ def validate(c: dict[str, Any]) -> dict[str, Any]:
         # the command that will run is part of the card: if the config changes, the old YES does not run the new command
         action = {**action, 'hook': ACTION_HOOKS[action['type']]}
         send = True                                     # a YES that runs something always gets the undo window
+    images = _check_images(c.get('images'))
     out = {'kind': kind, 'question': q, 'detail': str(c.get('detail') or '').strip()[:600], 'lines': lines, 'options': options,
            'send': send, 'created_by': by, 'reply_to': reply_to,
-           'action': action, 'topic': str(c.get('topic') or '').strip()[:120], 'due_hours': due_h}
+           'action': action, 'topic': str(c.get('topic') or '').strip()[:120], 'due_hours': due_h, 'images': images}
     if not utf8_ok(json.dumps(out, ensure_ascii=False)):
         raise ValueError('text must be valid Unicode (no lone surrogates)')
     return out
+
+
+def image_dir() -> Path:
+    return (DATA / 'images').resolve()
+
+
+def _image_file(name: str) -> Path:
+    """The file for an image name, only inside <data>/images (ValueError otherwise)."""
+    if not isinstance(name, str) or not _IMAGE_NAME.match(name) or '..' in name.split('/'):
+        raise ValueError('images: file must be a relative path under the images folder (letters, digits, . _ - /)')
+    if Path(name).suffix.lower() not in IMAGE_TYPES:
+        raise ValueError(f'images: file must be one of {sorted(IMAGE_TYPES)}')
+    root = image_dir()
+    p = (root / name).resolve()
+    if not p.is_relative_to(root):
+        raise ValueError('images: file must be inside the images folder')
+    return p
+
+
+def _sha(p: Path) -> str:
+    st = p.stat()
+    if st.st_size > MAX_IMAGE_BYTES:
+        raise ValueError(f'images: {p.name} is larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB')
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _check_images(raw: Any) -> list[dict[str, str]]:
+    """Screenshots for the card: files under <data>/images. Their contents are hashed into the card."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_IMAGES:
+        raise ValueError(f'images must be a list of at most {MAX_IMAGES} items')
+    out = []
+    for im in raw:
+        if not isinstance(im, dict):
+            raise ValueError('images: each item must be an object with "file"')
+        p = _image_file(im.get('file'))
+        if not p.is_file():
+            raise ValueError(f'images: no such file {im.get("file")}')
+        view, side = str(im.get('view') or ''), str(im.get('side') or '')
+        if view not in VIEWS or side not in SIDES:
+            raise ValueError('images: view must be "desktop" or "phone", side must be "before" or "after" (or leave them out)')
+        out.append({'file': im['file'], 'label': str(im.get('label') or '').strip()[:60], 'view': view, 'side': side, 'sha': _sha(p)})
+    return out
+
+
+def image(card: dict[str, Any], n: int) -> tuple[bytes, str]:
+    """The n-th image (1-based) of a card, only if the file is still what was hashed into the card."""
+    ims = card.get('images') or []
+    if not 1 <= n <= len(ims):
+        raise Refused('No such image')
+    im = ims[n - 1]
+    try:
+        p = _image_file(im['file'])
+        st = p.stat()
+        if st.st_size > MAX_IMAGE_BYTES:
+            raise Refused('The image has changed. Ask again')
+        data = p.read_bytes()
+    except (OSError, ValueError):
+        raise Refused('The image is gone') from None
+    if hashlib.sha256(data).hexdigest() != im['sha']:
+        raise Refused('The image has changed. Ask again')
+    return data, IMAGE_TYPES[p.suffix.lower()]
 
 
 def utf8_ok(s: str) -> bool:
@@ -155,7 +235,8 @@ def row_to_card(r: sqlite3.Row) -> dict[str, Any]:
     return {'id': r['id'], 'kind': r['kind'], 'question': r['question'], 'detail': r['detail'], 'lines': json.loads(r['lines_json']),
             'options': json.loads(r['options_json']), 'send': bool(r['send']), 'created_by': r['created_by'],
             'reply_to': json.loads(r['reply_json']), 'action': json.loads(r['action_json']), 'topic': r['topic'], 'hash': r['hash'],
-            'status': r['status'], 'due_at': r['due_at'], 'created_at': r['created_at']}
+            'status': r['status'], 'due_at': r['due_at'], 'created_at': r['created_at'],
+            'images': json.loads(r['images_json'] or '[]')}
 
 
 def _event(con, key: str, payload: dict, now: float) -> None:
@@ -222,10 +303,11 @@ def _create(con, c: dict[str, Any], h: str, now: float) -> str:
     seq = con.execute('SELECT COALESCE(MAX(seq), 0) + 1 FROM cards').fetchone()[0]
     cid = f'K-{seq:04d}'
     con.execute("""INSERT INTO cards (id, seq, kind, question, detail, lines_json, options_json, send, created_by,
-                   reply_json, action_json, topic, hash, due_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   reply_json, action_json, topic, hash, due_at, created_at, images_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (cid, seq, c['kind'], c['question'], c['detail'], json.dumps(c['lines'], ensure_ascii=False),
                  json.dumps(c['options'], ensure_ascii=False), int(c['send']), c['created_by'],
-                 json.dumps(c['reply_to'], ensure_ascii=False), json.dumps(c['action'], ensure_ascii=False), c['topic'], h, due, now))
+                 json.dumps(c['reply_to'], ensure_ascii=False), json.dumps(c['action'], ensure_ascii=False), c['topic'], h, due, now,
+                 json.dumps(c['images'], ensure_ascii=False)))
     return cid
 
 

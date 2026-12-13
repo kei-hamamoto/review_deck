@@ -22,6 +22,7 @@ from . import store, worker
 
 STATIC = Path(__file__).resolve().parent / 'static'
 CARD_PATH = re.compile(r'^/api/cards/(K-\d{4,})/(answer|cancel)$')
+IMAGE_PATH = re.compile(r'^/api/cards/(K-\d{4,})/images/(\d{1,2})$')
 TICK_SEC = 5
 _lock = threading.Lock()
 CFG = config_mod.Config()
@@ -59,6 +60,8 @@ def public(c: dict) -> dict:
     """What the phone gets (no reply target, no action details)."""
     out = {k: c[k] for k in ('id', 'kind', 'question', 'detail', 'lines', 'options', 'send', 'created_by', 'hash', 'due_at')}
     out['action_type'] = (c.get('action') or {}).get('type')     # a YES that runs something says what it runs
+    # images are fetched one by one from /api/cards/<id>/images/<n> (n from 1); the phone never sees file names
+    out['images'] = [{'label': im['label'], 'view': im['view'], 'side': im['side']} for im in c.get('images') or []]
     if 'pending' in c:
         out['pending'] = c['pending']
     return out
@@ -96,6 +99,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {'cards': [public(c) for c in store.open_cards(con)], 'now': time.time()})
             finally:
                 con.close()
+        m = IMAGE_PATH.match(self.path)
+        if m:
+            if not allowed(self.headers):
+                return self._json(401 if CFG.auth_mode == 'token' else 403, {'error': 'not allowed from this device', 'auth': CFG.auth_mode})
+            con = store.connect()
+            try:
+                card = store.get(con, m.group(1))
+            finally:
+                con.close()
+            if card is None:
+                return self._json(404, {'error': 'No such card'})
+            try:
+                data, ctype = store.image(card, int(m.group(2)))
+            except store.Refused as e:
+                return self._json(404 if 'No such' in str(e) else 409, {'error': str(e)})
+            return self._send(200, data, ctype)
         self._json(404, {'error': 'not found'})
 
     def do_POST(self):

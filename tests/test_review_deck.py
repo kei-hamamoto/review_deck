@@ -559,3 +559,121 @@ def test_single_instance(tmp_path):
     p2 = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=20)
     p1.kill()
     assert p2.returncode != 0 and 'already using' in p2.stderr
+
+
+PNG = b'\x89PNG\r\n\x1a\n' + b'0' * 32
+
+
+def put_image(name, data=PNG):
+    p = store.DATA / 'images' / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    return p
+
+
+def test_images_are_checked_and_hashed_into_the_card(con):
+    put_image('pr1/top-desktop-before.png')
+    put_image('pr1/top-desktop-after.png', PNG + b'after')
+    ims = [{'file': 'pr1/top-desktop-before.png', 'view': 'desktop', 'side': 'before', 'label': '/'},
+           {'file': 'pr1/top-desktop-after.png', 'view': 'desktop', 'side': 'after', 'label': '/'}]
+    cid = mk(con, kind='yesno', options=[], images=ims)
+    c = store.get(con, cid)
+    assert [im['side'] for im in c['images']] == ['before', 'after'] and len(c['images'][0]['sha']) == 64
+    assert store.image(c, 2) == (PNG + b'after', 'image/png')
+    with pytest.raises(store.Refused):
+        store.image(c, 3)
+    # same text but another picture is a different card
+    assert store.card_hash({**store.validate({'kind': 'yesno', 'question': 'どれ？', 'created_by': 'agent', 'reply_to': REPLY})}) != c['hash']
+    for bad in ([{'file': '../k.db'}], [{'file': '/etc/passwd.png'}], [{'file': 'pr1/x.gif'}], [{'file': 'nope.png'}],
+                [{'file': 'pr1/top-desktop-before.png', 'view': 'tv'}], [{'file': 'pr1/top-desktop-before.png', 'side': 'middle'}],
+                [{'file': 'a/../pr1/top-desktop-before.png'}], [{'file': 'C:/x.png'}], 'x.png',
+                [{'file': 'pr1/top-desktop-before.png'}] * 13):
+        with pytest.raises(ValueError):
+            mk(con, kind='yesno', options=[], images=bad)
+
+
+def test_cards_without_images_keep_their_hash(con):
+    req = {'kind': 'yesno', 'question': 'q', 'created_by': 'bot', 'reply_to': {}}
+    old = store.card_hash({k: store.validate(req)[k] for k in ('kind', 'question', 'detail', 'lines', 'options', 'send',
+                                                                'created_by', 'reply_to', 'action')})
+    assert store.card_hash(store.validate(req)) == old
+
+
+def test_changed_or_too_big_image_is_not_served(con, monkeypatch):
+    p = put_image('a.png')
+    cid = mk(con, kind='yesno', options=[], images=[{'file': 'a.png'}])
+    c = store.get(con, cid)
+    p.write_bytes(PNG + b'changed')
+    with pytest.raises(store.Refused, match='changed'):
+        store.image(c, 1)
+    p.unlink()
+    with pytest.raises(store.Refused, match='gone'):
+        store.image(c, 1)
+    monkeypatch.setattr(store, 'MAX_IMAGE_BYTES', 10)
+    put_image('big.png')
+    with pytest.raises(ValueError, match='larger'):
+        mk(con, kind='yesno', options=[], images=[{'file': 'big.png'}])
+
+
+def test_old_database_gets_the_images_column(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, 'DATA', tmp_path)
+    db = tmp_path / 'old.db'
+    old = sqlite3.connect(db)
+    old.executescript(store.SCHEMA.replace(", images_json TEXT NOT NULL DEFAULT '[]'", ''))
+    old.execute("""INSERT INTO cards (id, seq, kind, question, created_by, reply_json, hash, due_at, created_at)
+                   VALUES ('K-0001', 1, 'yesno', 'q', 'b', '{}', 'h', ?, ?)""", (time.time() + 99, time.time()))
+    old.commit()
+    old.close()
+    con = store.connect(db)
+    try:
+        assert store.get(con, 'K-0001')['images'] == []
+        assert store.connect(db).execute('SELECT images_json FROM cards').fetchone()[0] == '[]'   # second open: no error
+    finally:
+        con.close()
+
+
+def test_image_endpoint_needs_permission_and_hides_file_names(tmp_path, monkeypatch):
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    monkeypatch.setattr(store, 'DATA', tmp_path)
+    monkeypatch.setattr(server, 'CFG', config.Config(auth_mode='token', tokens={'k-123': 'p'}))
+    put_image('shots/p.png')
+    con = store.connect()
+    cid = store.create(con, {'kind': 'yesno', 'question': 'q', 'created_by': 'x',
+                             'images': [{'file': 'shots/p.png', 'view': 'phone', 'side': 'after', 'label': '/plan'}]})
+    con.close()
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f'http://127.0.0.1:{srv.server_address[1]}'
+
+    def get(path, key='k-123'):
+        req = urllib.request.Request(base + path, headers={'Authorization': f'Bearer {key}'} if key else {})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, r.headers.get('Content-Type'), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, None, b''
+    try:
+        assert get(f'/api/cards/{cid}/images/1', key=None)[0] == 401
+        assert get(f'/api/cards/{cid}/images/1', key='wrong')[0] == 401
+        assert get(f'/api/cards/{cid}/images/1') == (200, 'image/png', PNG)
+        assert get(f'/api/cards/{cid}/images/2')[0] == 404
+        assert get('/api/cards/K-9999/images/1')[0] == 404
+        status, _, body = get('/api/cards')
+        card = json.loads(body)['cards'][0]
+        assert card['images'] == [{'label': '/plan', 'view': 'phone', 'side': 'after'}]
+        assert b'shots/p.png' not in body and b'sha' not in body
+        (tmp_path / 'images' / 'shots' / 'p.png').write_bytes(b'other')
+        assert get(f'/api/cards/{cid}/images/1')[0] == 409
+    finally:
+        srv.shutdown()
+
+
+def test_ask_cli_passes_images(tmp_path, monkeypatch):
+    from review_deck import ask
+    got = {}
+    monkeypatch.setattr(ask, 'put', lambda req, data=None: got.update(req) or 'K-0001')
+    ask.main(['--by', 'b', '--kind', 'yesno', '--question', 'q',
+              '--image', 'file=s/a.png,view=desktop,side=before,label=/', '--image', 'file=s/b.png'])
+    assert got['images'] == [{'file': 's/a.png', 'view': 'desktop', 'side': 'before', 'label': '/'}, {'file': 's/b.png'}]
