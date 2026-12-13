@@ -108,7 +108,7 @@ const T = JA ? {
   none: '当てはまる物なし', answered: '答えました', noteLabel: 'ひとこと', offline: 'つながりません', key: 'キーを入れてください', failed: '送れませんでした',
   swipeYN: '右へスワイプ＝イエス　左へスワイプ＝ノー', swipePick: '選んでから右へスワイプで決定　左へスワイプで後回し',
   views: { desktop: 'PC', phone: 'スマホ', '': '画像' }, sides: { before: '変更前', after: '変更後', '': '' },
-  pendTitle: (n) => `確定待ち ${n}件`, pendSec: (n) => n > 0 ? `あと${n}秒` : '確定中', undoLate: '取り消しが間に合いませんでした。イエスはそのまま確定します', undoUnknown: '取り消せたか確かめられませんでした。つながってから画面を見直してください',
+  pendTitle: (n) => `確定待ち ${n}件`, pendSec: (n) => n > 0 ? `あと${n}秒` : '確定中', undoLate: '取り消しが間に合いませんでした。イエスはそのまま確定します', undoUnknown: '取り消せたか確かめられませんでした。つながってから画面を見直してください', undoGone: 'このイエスはもうありません（別の画面で取り消されたか、カードが聞き直されました）',
   cancelled: 'イエスを取り消しました。もう一度回答できます', finalized: (q) => `確定しました：${q}`, waiting: (n) => `イエス：${n} 秒後に確定します（画面上部のボタンで取り消せます）`,
   close: '閉じる', fit: '画面に合わせる', actual: '原寸', noImage: '画像を表示できません', changed: '画像が差し替えられたか削除されたため、このカードには回答できません。新しいカードが届いたら、そちらに回答してください',
 } : {
@@ -119,7 +119,7 @@ const T = JA ? {
   none: 'None of these', answered: 'Answered', noteLabel: 'Note', offline: 'Cannot reach the server', key: 'Enter your key', failed: 'Could not send',
   swipeYN: 'Swipe right = Yes, left = No', swipePick: 'Choose, then swipe right to answer. Swipe left to skip for now',
   views: { desktop: 'Desktop', phone: 'Phone', '': 'Images' }, sides: { before: 'Before', after: 'After', '': '' },
-  pendTitle: (n) => `Waiting ${n}`, pendSec: (n) => n > 0 ? `${n}s` : 'finalizing', undoLate: 'Too late to undo. The Yes stays and becomes final', undoUnknown: 'Could not check whether the undo worked. Look again once you are online',
+  pendTitle: (n) => `Waiting ${n}`, pendSec: (n) => n > 0 ? `${n}s` : 'finalizing', undoLate: 'Too late to undo. The Yes stays and becomes final', undoUnknown: 'Could not check whether the undo worked. Look again once you are online', undoGone: 'This Yes is gone (undone on another screen, or the card was asked again)',
   cancelled: 'Yes undone. You can answer again', finalized: (q) => `Done: ${q}`, waiting: (n) => `Yes: final in ${n} s (undo with the button at the top)`,
   close: 'Close', fit: 'Fit', actual: 'Actual size', noImage: 'Image not available', changed: 'An image was changed or removed. Wait for the card to be asked again',
 };
@@ -170,7 +170,7 @@ const $ = (h) => { const t = document.createElement('template'); t.innerHTML = h
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const authHeaders = () => { const k = localStorage.getItem('review_deck_key'); return k ? { Authorization: 'Bearer ' + k } : {}; };
 
-let loadSeq = 0;
+let loadSeq = 0, lastFinal = [];
 async function load() {
   if (DEMO) { cards = SAMPLE; render(); return; }
   const my = ++loadSeq;                            // an older reply that arrives late is dropped (it may still show an undone Yes)
@@ -182,7 +182,7 @@ async function load() {
       const k = prompt(T.key);
       if (k) { localStorage.setItem('review_deck_key', k.trim()); return load(); }
     }
-    if (!r.ok) { msg = j.error || T.failed; cards = []; } else { msg = ''; cards = j.cards; noteFinal(j.final || []); }
+    if (!r.ok) { msg = j.error || T.failed; cards = []; } else { msg = ''; cards = j.cards; lastFinal = j.final || []; noteFinal(lastFinal); }
     dropImages();
   } catch (e) { if (my !== loadSeq) return; msg = T.offline; }
   render();
@@ -256,7 +256,16 @@ async function undo(c, b) {
     s.pick = []; s.busy = false;
     front = [c.id, ...front.filter((x) => x !== c.id)];
     showFlash(T.cancelled);
-  } catch (e) { showFlash(/window has passed|Nothing to cancel/.test(e.message) ? T.undoLate : T.undoUnknown); }
+  } catch (e) {
+    if (!/window has passed|Nothing to cancel/.test(e.message)) { showFlash(T.undoUnknown); await load(); return; }
+    // refused: look again before saying why (it may be final, or already undone elsewhere, or the card was asked again)
+    const aid = c.pending && c.pending.answer_id;
+    await load();
+    const still = cards.some((x) => x.pending && x.pending.answer_id === aid);
+    showFlash(still || lastFinal.includes(aid) ? T.undoLate : T.undoGone);
+    render();
+    return;
+  }
   await load();
 }
 
