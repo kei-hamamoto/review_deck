@@ -97,7 +97,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(401 if CFG.auth_mode == 'token' else 403, {'error': 'not allowed from this device', 'auth': CFG.auth_mode})
             con = store.connect()
             try:
-                return self._json(200, {'cards': [public(c) for c in store.open_cards(con)], 'now': time.time()})
+                return self._json(200, {'cards': [public(c) for c in store.open_cards(con)], 'final': store.recently_final(con),
+                                        'now': time.time()})
             finally:
                 con.close()
         m = IMAGE_PATH.match(self.path)

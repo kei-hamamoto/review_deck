@@ -19,7 +19,8 @@ class Config:
     host: str = '127.0.0.1'
     port: int = 4331
     data_dir: Path = field(default_factory=lambda: store.DATA)
-    send_grace_seconds: int = 60
+    send_grace_seconds: int = 60     # a YES on a card that only sends (e.g. an email) can be undone this long
+    action_grace_seconds: int = 30   # a YES that runs an action (e.g. a merge) can be undone this long
     # auth.mode "trusted_header": a reverse proxy you trust (e.g. `tailscale serve`) adds the user and client address headers.
     # auth.mode "token": the phone sends a secret key (asked once, kept in the browser).
     auth_mode: str = 'trusted_header'
@@ -44,6 +45,7 @@ def load(path: str | Path | None = None) -> Config:
         host=raw.get('host', '127.0.0.1'), port=int(raw.get('port', 4331)),
         data_dir=Path(raw.get('data_dir') or data_dir).resolve(),
         send_grace_seconds=int(raw.get('send_grace_seconds', 60)),
+        action_grace_seconds=int(raw.get('action_grace_seconds', 30)),
         auth_mode=auth.get('mode', 'trusted_header'),
         user_header=auth.get('user_header', 'Tailscale-User-Login'), addr_header=auth.get('addr_header', 'X-Forwarded-For'),
         users=list(auth.get('users') or []), devices=dict(auth.get('devices') or {}), tokens=dict(auth.get('tokens') or {}),
@@ -69,6 +71,8 @@ def load(path: str | Path | None = None) -> Config:
     cfg.action_hooks = {k: _resolve(v, cfg.hook_dir) for k, v in cfg.action_hooks.items()}
     if cfg.send_grace_seconds < 30:
         raise ValueError('send_grace_seconds must be at least 30')
+    if cfg.action_grace_seconds < 10:
+        raise ValueError('action_grace_seconds must be at least 10')
     apply(cfg)
     return cfg
 
@@ -88,4 +92,5 @@ def _resolve(cmd: list[str], cwd: Path) -> list[str]:
 def apply(cfg: Config) -> None:
     store.DATA = cfg.data_dir
     store.SEND_GRACE = cfg.send_grace_seconds
+    store.ACTION_GRACE = cfg.action_grace_seconds
     store.ACTION_HOOKS = {k: store.command_digest([str(cfg.hook_dir), *v]) for k, v in cfg.action_hooks.items()}

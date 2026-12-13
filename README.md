@@ -5,7 +5,7 @@ A small approval inbox for your phone. Your scripts and local LLM agents put **q
 - **Yes / No** – "Merge this fix into staging?"
 - **Pick one** – "Which region should we contact first?"
 - **Pick all that apply** – "Which topics may we write about?" (or "none of these")
-- **Undo window** – Yes on a card that sends something (mail, posts) or runs an action can be undone for 60 seconds.
+- **Undo window** – Yes on a card that sends something (mail, posts) can be undone for 60 seconds, and Yes on a card that runs an action for 30 seconds. You do not have to wait: the next card comes up at once, the waiting ones sit in a row at the top (tap one to undo it), and the page says when each one is final. The server's clock decides, so closing the page does not stop or speed up anything.
 
 Swipe right for Yes (or to answer with what you picked), left for No (or to skip a choice card for now). The buttons work too, for a PC.
 
@@ -106,7 +106,7 @@ A local LLM example (Ollama drafts the options, you pick): [`examples/ollama_ask
 | `reply_to` | any JSON object; passed back to your deliver hook. Fixed when the card is created |
 | `topic` | without a topic every request is a new card. Asking again with the same `created_by` + `topic` closes the older open card (counted from when the server first took the request). Re-sending an identical card is not a re-ask: you get the same card back |
 | `due_hours` | default 24 |
-| `send` | `yesno` only: Yes can be undone for `send_grace_seconds`. Always on for cards with an `action` |
+| `send` | `yesno` only: Yes can be undone for `send_grace_seconds` (default 60). Always on for cards with an `action`, which use `action_grace_seconds` (default 30) |
 | `action` | `{"type": "<name>", ...}`; runs `hooks.actions.<name>` once on Yes |
 | `images` | up to 12 screenshots, see below |
 
@@ -160,7 +160,7 @@ so de-duplicate on `event`.
 Hook commands are lists of strings (no shell), run in the folder of the config file, and the program is pinned to its full path when the server starts. Timing uses the machine's clock; keep it synced. A card with `"action": {"type": "merge_pr", "repo": "...", "number": 12, "sha": "..."}` runs `my_merge.py` once after Yes,
 with `{"card": ..., "answer": ...}` on stdin. Its stdout is reported back as `action_result`.
 
-Actions are only for `yesno` cards. The command is fixed into the card when it is created, and a Yes can be undone for 60 seconds before it runs.
+Actions are only for `yesno` cards. The command is fixed into the card when it is created, and a Yes can be undone for `action_grace_seconds` (default 30) before it runs.
 Where answers are *delivered* (`hooks.deliver`, e.g. a webhook URL) is your server's setting, not part of the card.
 Your action should re-check the world before acting: for example, refetch the pull request and merge only if its head is
 still the `sha` on the card (GitHub's merge API accepts a `sha` for exactly this).
@@ -193,7 +193,7 @@ Apache License 2.0
 - **イエス／ノー**：「この直しを検証環境に入れてよい？」
 - **1 つ選ぶ**：「来週はどの地域から？」
 - **当てはまる物を全部選ぶ**：「書いてよいテーマは？」（「当てはまる物なし」でも答えられます）
-- **取り消し時間**：メールや投稿など外に出る物と、イエスで何かを動かすカードは、イエスの後 60 秒は取り消せます
+- **取り消し時間**：既定では、メールや投稿を送るだけのカードはイエスを選んでから 60 秒間、イエスで何かを動かすカードは 30 秒間、取り消せます（設定の `send_grace_seconds`・`action_grace_seconds` で変えられます）。待たずに次のカードへ進めます。画面上部に並ぶ確定待ちのカードをタップすると、イエスを取り消せます。回答が確定すると、画面に「確定しました」と出ます。確定はサーバーの時計で決まるので、画面を閉じても予定どおり確定します。
 
 右へスワイプでイエス（選ぶカードは、選んだ物で決定）、左へスワイプでノー（選ぶカードは後回し）。PC 用にボタンもあります。
 
